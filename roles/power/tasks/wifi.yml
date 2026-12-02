@@ -1,0 +1,29 @@
+---
+# NetworkManager applies this default when a connection activates, so the running link
+# changes at its next connection.
+- name: wifi | Set the default Wi-Fi power saving for every connection without its own
+  ansible.builtin.copy:
+    dest: "{{ power_networkmanager_dir }}/90-shaffy-wifi-powersave.conf"
+    content: |
+      # Managed by Shaffy OS (the power role)
+      [connection]
+      wifi.powersave = {{ 3 if __power_wifi_power_save else 2 }}
+    owner: root
+    group: root
+    mode: "0644"
+  register: __power_wifi_written
+  when: __power_wifi_power_save is not none
+
+- name: wifi | Remove only the Shaffy default when the setting is gone
+  ansible.builtin.file:
+    path: "{{ power_networkmanager_dir }}/90-shaffy-wifi-powersave.conf"
+    state: absent
+  register: __power_wifi_removed
+  when: __power_wifi_power_save is none
+
+# A missed reload heals at NetworkManager's next start; a handler would be lost if the apply stops.
+- name: wifi | Make NetworkManager read the changed default
+  ansible.builtin.command:
+    argv: [nmcli, general, reload, conf]
+  when: __power_wifi_written['changed'] or __power_wifi_removed['changed']  # noqa: no-handler
+  changed_when: true

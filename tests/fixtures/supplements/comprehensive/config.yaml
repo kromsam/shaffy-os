@@ -55,6 +55,7 @@ power:
     low_percent: 18
     critical_percent: 9
     action_percent: 4
+  wifi_power_save: false
 tailnet:
   login_server: "https://headscale.example.invalid"
 localsend:

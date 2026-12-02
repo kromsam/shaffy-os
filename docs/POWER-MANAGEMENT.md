@@ -242,3 +242,35 @@ next system apply switches it on again.
 
 Source: [UPower](https://upower.freedesktop.org/docs/) and its
 `/usr/lib/udev/hwdb.d/60-upower-battery.hwdb`.
+
+## Wi-Fi power saving
+
+```yaml
+power:
+  wifi_power_save: false   # false switches power saving off, true switches it on
+```
+
+```sh
+./bin/shaffy apply --system --tags power
+nmcli radio wifi off && nmcli radio wifi on   # reconnect: the default applies at activation
+iw dev INTERFACE get power_save
+```
+
+Without the setting, nothing sets it: NetworkManager's connection profiles say
+`powersave=default` and it has no global `wifi.powersave`, so it ignores the
+matter and the kernel's own default (`CONFIG_CFG80211_DEFAULT_PS`, on in
+CachyOS) switches power saving on. That saves energy but can add latency and
+dropped packets on a weak link.
+
+With the setting, the `power` role writes `wifi.powersave = 2` (off) or `3` (on)
+to `/etc/NetworkManager/conf.d/90-shaffy-wifi-powersave.conf` and reloads
+NetworkManager's configuration. Removing the setting removes that file.
+
+NetworkManager applies the default when a connection activates, so the running
+link changes at its next connection: switch Wi-Fi off and on, or reconnect.
+Then `iw dev INTERFACE get power_save` (`iw dev` names the interface) shows the
+result. A connection profile with its own `802-11-wireless.powersave` other than
+`default` still wins over this default.
+
+Source: [NetworkManager.conf](https://networkmanager.dev/docs/api/latest/NetworkManager.conf.html)
+and `nm-settings-nmcli(5)`.

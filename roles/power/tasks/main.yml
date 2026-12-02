@@ -12,3 +12,6 @@
 
 - name: Converge the battery charge limit
   ansible.builtin.import_tasks: charge_limit.yml
+
+- name: Converge the Wi-Fi power saving default
+  ansible.builtin.import_tasks: wifi.yml
