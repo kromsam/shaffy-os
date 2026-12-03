@@ -254,12 +254,6 @@ supports a limit. The `power` role writes the levels for UPower and switches the
 limit on; removing the setting removes its entry and switches the limit off
 where the role switched it on ([battery charge limit](POWER-MANAGEMENT.md#battery-charge-limit)).
 
-`power.wifi_power_save` switches Wi-Fi power saving off (`false`) or on (`true`)
-by default for every NetworkManager connection that does not set its own. The
-`power` role writes the default to NetworkManager's configuration and reloads
-it; removing the setting removes that file and leaves power saving to the
-driver again ([Wi-Fi power saving](POWER-MANAGEMENT.md#wi-fi-power-saving)).
-
 ### backup
 
 The home backup to a restic repository over SFTP: `host`, `tags` and

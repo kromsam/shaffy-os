@@ -1,14 +1,11 @@
 ---
 argument_specs:
   main:
-    short_description: Converge hibernation, the low-battery policy, the charge limit and Wi-Fi power saving
+    short_description: Converge hibernation, the low-battery policy and the charge limit
     options:
       power_config_dir:
         type: path
         description: UPower's drop-in directory.
-      power_networkmanager_dir:
-        type: path
-        description: NetworkManager's drop-in directory.
       power_state_dir:
         type: path
         description: Where the role keeps its state.

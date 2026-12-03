@@ -412,10 +412,6 @@
             }
           }
         },
-        "wifi_power_save": {
-          "description": "Switch Wi-Fi power saving on (true) or off (false) by default for every NetworkManager connection that does not set its own. Removing it leaves power saving to the driver and removes the override Shaffy OS wrote.",
-          "type": "boolean"
-        },
         "low_battery_hibernate": {
           "description": "Opt in only after a successful hibernation/resume test. Removing this block restores the packaged critical-battery policy.",
           "type": "object",

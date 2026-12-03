@@ -1,6 +1,5 @@
 ---
 power_config_dir: /etc/UPower/UPower.conf.d
-power_networkmanager_dir: /etc/NetworkManager/conf.d
 power_state_dir: /var/lib/shaffy
 power_hwdb_dir: /etc/udev/hwdb.d
 # Root's copies in the operation directory (roles/operation/tasks/prepare.yml).

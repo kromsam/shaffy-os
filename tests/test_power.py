@@ -29,16 +29,6 @@ class PowerSettingsTests(unittest.TestCase):
         settings = load(ROOT, supplement=ROOT / 'tests/fixtures/supplements/comprehensive')['shaffy']['settings']
         self.assertEqual(settings['power']['low_battery_hibernate'], POLICY)
 
-    def test_the_wifi_power_save_is_a_boolean(self):
-        settings = load(ROOT, supplement=ROOT / 'tests/fixtures/supplements/comprehensive')['shaffy']['settings']
-        self.assertIs(settings['power']['wifi_power_save'], False)
-        for value in ('no', 0, None):
-            with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
-                config = {'schema_version': 1, 'supplement_id': 'battery-test', 'power': {'wifi_power_save': value}}
-                Path(directory, 'config.yaml').write_text(yaml.safe_dump(config))
-                with self.assertRaises(SettingsError):
-                    load(ROOT, supplement=directory)
-
     def test_the_charge_limit_needs_an_end_above_its_start(self):
         settings = load(ROOT, supplement=ROOT / 'tests/fixtures/supplements/comprehensive')['shaffy']['settings']
         self.assertEqual(settings['power']['charge_limit'], {'start': 60, 'end': 80})
@@ -219,67 +209,6 @@ class PowerRoleTests(unittest.TestCase):
                 self.assertEqual(play.returncode, 0, play.stdout + play.stderr)
                 self.assertIn('args: ' + expected.format(tmp=self.tmp), play.stdout)
                 self.assertRegex(play.stdout, r'changed=0\s' if check else r'changed=1\s')
-
-    def test_wifi_default_is_written_changed_and_removed_with_a_reload(self):
-        tasks = yaml.safe_load((ROLE / 'tasks/wifi.yml').read_text())
-        for task in tasks:
-            if 'ansible.builtin.copy' in task:
-                task['ansible.builtin.copy'].pop('owner')
-                task['ansible.builtin.copy'].pop('group')
-        wifi = self.tmp / 'wifi.yml'
-        wifi.write_text(yaml.safe_dump(tasks))
-        conf_dir = self.tmp / 'conf.d'
-        conf_dir.mkdir()
-        vendor = conf_dir / '20-vendor.conf'
-        vendor.write_text('[main]\nplugins=keyfile\n')
-        calls = self.tmp / 'nmcli-calls'
-        fakebin = self.tmp / 'bin'
-        fakebin.mkdir()
-        nmcli = fakebin / 'nmcli'
-        nmcli.write_text(
-            '#!/usr/bin/python3\nimport sys\nopen('
-            + repr(str(calls))
-            + ", 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-        )
-        nmcli.chmod(0o755)
-        written = conf_dir / '90-shaffy-wifi-powersave.conf'
-
-        def converge(setting, check=False):
-            result = self.play(
-                POLICY,
-                tasks=[{'ansible.builtin.import_tasks': str(wifi)}],
-                environment={'PATH': str(fakebin) + ':' + os.environ['PATH']},
-                extra={'__power_wifi_power_save': setting, 'power_networkmanager_dir': str(conf_dir)},
-                check=check,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            return result
-
-        def reloads():
-            return calls.read_text().splitlines() if calls.exists() else []
-
-        def powersave():
-            config = configparser.ConfigParser()
-            config.read(written)
-            return config['connection']['wifi.powersave']
-
-        converge(False, check=True)
-        self.assertFalse(written.exists())
-        self.assertEqual(reloads(), [])
-        converge(False)
-        self.assertEqual(powersave(), '2')
-        self.assertEqual(reloads(), ['general reload conf'])
-        self.assertRegex(converge(False).stdout, r'changed=0\s')
-        self.assertEqual(len(reloads()), 1)
-        converge(True)
-        self.assertEqual(powersave(), '3')
-        self.assertEqual(len(reloads()), 2)
-        converge(None)
-        self.assertFalse(written.exists())
-        self.assertEqual(reloads(), ['general reload conf'] * 3)
-        self.assertRegex(converge(None).stdout, r'changed=0\s')
-        self.assertEqual(len(reloads()), 3)
-        self.assertEqual(vendor.read_text(), '[main]\nplugins=keyfile\n')
 
     def test_preflight_refuses_unsupported_hibernation_before_any_write(self):
         fakebin = self.tmp / 'bin'
