@@ -546,6 +546,20 @@ class RenderTests(unittest.TestCase):
             self.assertTrue((home / '.local/share/zotero-data').is_dir())
             # The folder Better BibTeX's export goes to, which Zettlr cites from.
             self.assertTrue((home / '.local/share/zotero-library').is_dir())
+            # Antigravity gets the servers Claude Code and Codex get, in a private file.
+            antigravity = home / '.gemini/config/mcp_config.json'
+            self.assertEqual(
+                sorted(json.loads(antigravity.read_text())['mcpServers']),
+                sorted(json.loads((home / '.claude.json').read_text())['mcpServers']),
+            )
+            self.assertEqual(
+                sorted(json.loads(antigravity.read_text())['mcpServers']),
+                sorted(tomllib.loads((home / '.codex/config.toml').read_text())['mcp_servers']),
+            )
+            self.assertEqual(
+                [oct(path.stat().st_mode & 0o777) for path in (antigravity.parent.parent, antigravity)],
+                ['0o700', '0o600'],
+            )
             # A fresh home has no REAPER or Zettlr configuration for their modifiers to change,
             # and the fixture disables zettlr, so none of its files render.
             self.assertFalse((home / '.config/REAPER/reaper.ini').exists())
@@ -610,6 +624,7 @@ class RenderTests(unittest.TestCase):
                 '.config/systemd/user/restic-home-backup.service',
                 '.config/environment.d/90-proton-pass-ssh-agent.conf',
                 '.config/fish/conf.d/30-ssh-agent.fish',
+                '.gemini',
             ):
                 self.assertFalse(os.path.lexists(home / target), target)
             self.assertNotIn('SSH_AUTH_SOCK', (home / '.config/niri/cfg/misc.kdl').read_text())

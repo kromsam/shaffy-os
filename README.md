@@ -175,6 +175,7 @@ integrations:
 | `zotero` | Manages Zotero's profile, the library location, the local API that Zotero MCP reads, and Better BibTeX's export folder. |
 | `backup` | A daily verified backup of the home with restic over SFTP, with weekly maintenance and a monthly full check. Needs the `backup` settings, and its timers start only after a first backup made and verified by hand ([home backup](docs/HOME-BACKUP.md)). |
 | `reaper` | REAPER's audio through PipeWire and its bridge for Windows plugins. |
+| `antigravity` | Gives Antigravity, which a supplement installs, the MCP servers that Claude Code and Codex get. |
 
 On a fresh installation none of these is active yet. On a machine that already
 runs one, adopt it first ([integrations](docs/SUPPLEMENT.md#integrations)).

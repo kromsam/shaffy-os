@@ -2,8 +2,8 @@
 # The supplement of the VM validation (tests/vm/README.md): supplement.example plus
 # the optional integrations that work in a virtual machine without outside
 # services. nextcloud needs a Nextcloud server, backup an SFTP repository and a
-# verified first backup, so they stay
-# unrequested. Every value is synthetic.
+# verified first backup, and antigravity an application Shaffy OS does not install,
+# so they stay unrequested. Every value is synthetic.
 schema_version: 1
 supplement_id: vm-desktop
 identity:

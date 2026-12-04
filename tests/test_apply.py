@@ -586,7 +586,8 @@ class HomeApplyTests(unittest.TestCase):
         self.assertIn('Integration syncthing is now managed.', result.stdout)
         self.assertEqual(os.readlink(self.home / self.SYNCTHING), '/usr/lib/systemd/user/syncthing.service')
         ledger = self.ledger()
-        self.assertEqual(sorted(ledger), ['nextcloud', 'reaper', 'ssh', 'syncthing', 'zotero'])  # not zettlr
+        # Not zettlr, which the fixture disables.
+        self.assertEqual(sorted(ledger), ['antigravity', 'nextcloud', 'reaper', 'ssh', 'syncthing', 'zotero'])
         entry = ledger['syncthing']
         self.assertEqual((entry['state'], entry['adopted'], entry['transition']), ('managed', False, None))
         self.assertEqual(entry['created_by'], self.record()['last_completed_op'])
@@ -880,14 +881,14 @@ class HomeApplyTests(unittest.TestCase):
         refused = self.shaffy('apply', '--home')
         self.assertEqual(refused.returncode, 1)
         self.assertIn('left changing by abandoned operation', refused.stderr)
-        for name in ('nextcloud', 'reaper', 'ssh', 'syncthing', 'zotero'):
+        for name in ('antigravity', 'nextcloud', 'reaper', 'ssh', 'syncthing', 'zotero'):
             action = 'release' if name == 'reaper' else 'adopt'
             result = self.shaffy('integration', name, action)
             self.assertEqual(result.returncode, 0, (name, result.stderr))
         self.set_integration('reaper', 'released')
         applied = self.shaffy('apply', '--home')
         self.assertEqual(applied.returncode, 0, applied.stderr)
-        self.assertEqual(sorted(self.ledger()), ['nextcloud', 'ssh', 'syncthing', 'zotero'])
+        self.assertEqual(sorted(self.ledger()), ['antigravity', 'nextcloud', 'ssh', 'syncthing', 'zotero'])
         self.assertTrue(self.ledger()['syncthing']['adopted'])
 
     def test_a_torn_journal_line_for_the_operation_blocks_resume(self):

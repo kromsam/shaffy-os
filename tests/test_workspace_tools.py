@@ -82,34 +82,34 @@ class WorkspaceToolsTests(unittest.TestCase):
     def test_disabling_an_absent_server_changes_neither_clients_configuration(self):
         for client, sources in (
             ('codex', ['', '# preference\nmodel="kept"\n']),
-            ('claude', ['{}', '{"account":{"id":"private"}}']),
+            ('mcp_json', ['{}', '{"account":{"id":"private"}}']),
         ):
             for source in sources:
                 with self.subTest(client=client, source=source):
                     self.assertEqual(merge[f'merge_{client}'](source, {'zotero': None}), source)
 
     def test_a_fresh_claude_file_is_valid_json_when_every_server_is_disabled(self):
-        output = merge['merge_claude']('', {'zotero': None})
+        output = merge['merge_mcp_json']('', {'zotero': None})
         self.assertEqual(json.loads(output), {})
-        self.assertEqual(merge['merge_claude'](output, {'zotero': None}), output)
+        self.assertEqual(merge['merge_mcp_json'](output, {'zotero': None}), output)
 
     def test_disabling_a_claude_server_preserves_accounts_and_other_servers(self):
         original = {
             'account': {'id': 'private'},
             'mcpServers': {'other': {'command': 'kept'}, 'zotero': {'command': 'old'}},
         }
-        output = merge['merge_claude'](json.dumps(original), {'zotero': None})
+        output = merge['merge_mcp_json'](json.dumps(original), {'zotero': None})
         del original['mcpServers']['zotero']
         self.assertEqual(json.loads(output), original)
-        self.assertEqual(merge['merge_claude'](output, {'zotero': None}), output)
+        self.assertEqual(merge['merge_mcp_json'](output, {'zotero': None}), output)
 
     def test_claude_preserves_account_and_other_servers(self):
         original = {'account': {'id': 'private'}, 'mcpServers': {'other': {'command': 'kept'}}}
-        output = json.loads(merge['merge_claude'](json.dumps(original), {'zotero': {'command': 'new'}}))
+        output = json.loads(merge['merge_mcp_json'](json.dumps(original), {'zotero': {'command': 'new'}}))
         self.assertEqual(output['account'], original['account'])
         self.assertEqual(output['mcpServers']['other'], original['mcpServers']['other'])
         app_format = json.dumps(output, separators=(',', ':'))
-        self.assertEqual(merge['merge_claude'](app_format, {'zotero': {'command': 'new'}}), app_format)
+        self.assertEqual(merge['merge_mcp_json'](app_format, {'zotero': {'command': 'new'}}), app_format)
 
     def test_supplement_hooks_follow_every_other_hook_and_leave_them_alone(self):
         workmux = {'hooks': [{'type': 'command', 'command': 'workmux set-window-status done'}]}

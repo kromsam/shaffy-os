@@ -86,3 +86,4 @@ integrations:
   reaper: managed
   zettlr: disabled
   zotero: managed
+  antigravity: managed

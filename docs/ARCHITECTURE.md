@@ -730,10 +730,11 @@ What stays unguarded:
 
 ## Ownership ledger
 
-Optional integrations are listed in `defaults/integrations.yml` (`backup`,
-`nextcloud`, `reaper`, `ssh`, `syncthing`, `zettlr` and `zotero`).
+Optional integrations are listed in `defaults/integrations.yml`
+(`antigravity`, `backup`, `nextcloud`, `reaper`, `ssh`, `syncthing`, `zettlr`
+and `zotero`).
 Each has a scope, the chezmoi targets that render only while it is managed, and
-the activation records that switching it on creates. A supplement requests one
+any activation records that switching it on creates. A supplement requests one
 with `integrations: {NAME: managed | disabled | released}`; one it does not name
 stays unmanaged. `.chezmoiignore.tmpl` ignores the targets of every integration
 that is not managed, or that the operation defers, so those targets are left
@@ -820,7 +821,8 @@ and changes nothing else.
   listed, in the supplement's `packages.remove` or in the public
   `defaults/packages/retired.yml`.
 - MCP entries are merged by name into the AI clients: Claude Code, Claude
-  Desktop and Codex. Setting `ai.mcp_servers.NAME.enabled: false` removes that
+  Desktop, Codex and, while the `antigravity` integration is managed,
+  Antigravity. Setting `ai.mcp_servers.NAME.enabled: false` removes that
   entry; removing a name from the supplement alone preserves an existing entry
   or restores its public default. Unrelated entries and client settings remain
   untouched.

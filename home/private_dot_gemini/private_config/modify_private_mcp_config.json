@@ -1,0 +1,4 @@
+#!/bin/sh
+# Antigravity's app and CLI share this file and change it themselves; only the MCP entries are merged.
+: "${CHEZMOI_SOURCE_DIR:?run through chezmoi}"
+exec /usr/bin/python3 "${CHEZMOI_SOURCE_DIR}/../scripts/merge-ai-config.py" antigravity

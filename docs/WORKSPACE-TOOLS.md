@@ -83,6 +83,16 @@ address of a streamable HTTP server that runs on its own (`url`). Claude
 Desktop's configuration holds commands only, so it leaves address servers out;
 it reaches those through its own connectors and extensions.
 
+Antigravity is not installed by default. A supplement that adds it to
+`packages.extra` and sets `integrations.antigravity: managed` gets the same
+servers in `~/.gemini/config/mcp_config.json`, which Antigravity's app and its
+CLI both read. Servers added in Antigravity under other names stay, and so do
+the switches and headers Antigravity keeps in an entry, such as a server or tool
+switched off in its panel. Where Antigravity already wrote the file, adopt it
+first (`./bin/shaffy integration antigravity adopt`). With the integration
+`disabled` or `released`, the file is left as it is, so a server switched off
+later in the settings stays in Antigravity until it is removed there.
+
 The public defaults name two servers. Beeper's, at
 `http://127.0.0.1:23373/v0/mcp`, lets agents read and send chats, so it is off
 until a supplement sets `ai.mcp_servers.beeper.enabled: true`. It answers while

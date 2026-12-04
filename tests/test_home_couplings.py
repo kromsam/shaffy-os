@@ -25,16 +25,39 @@ class ClaudeMergeTests(unittest.TestCase):
             '{\n    "mcpServers": {\n        "zotero": {\n'
             '            "command": "z",\n            "args": []\n        }\n    }\n}'
         )
-        self.assertEqual(merge['merge_claude'](text, {'zotero': {'command': 'z', 'args': []}}, typed=False), text)
+        self.assertEqual(
+            merge['merge_mcp_json'](text, {'zotero': {'command': 'z', 'args': []}}, 'claude-desktop'), text
+        )
 
-    def test_an_address_reaches_claude_code_and_codex_but_not_claude_desktop(self):
+    def test_an_address_reaches_claude_code_codex_and_antigravity_but_not_claude_desktop(self):
         servers = {'chat': {'url': 'http://127.0.0.1:9000/mcp'}}
-        code = json.loads(merge['merge_claude']('{}', servers))
+        code = json.loads(merge['merge_mcp_json']('{}', servers))
         self.assertEqual(code['mcpServers']['chat'], {'type': 'http', 'url': 'http://127.0.0.1:9000/mcp'})
         codex = tomllib.loads(merge['merge_codex']('model = "x"\n', servers))
         self.assertEqual(codex['mcp_servers']['chat'], {'url': 'http://127.0.0.1:9000/mcp'})
+        antigravity = json.loads(merge['merge_mcp_json']('', servers, 'antigravity'))
+        self.assertEqual(antigravity['mcpServers']['chat'], {'url': 'http://127.0.0.1:9000/mcp'})
         desktop = '{"mcpServers": {"chat": {"command": "the user\'s own"}}}'
-        self.assertEqual(merge['merge_claude'](desktop, servers, typed=False), desktop)
+        self.assertEqual(merge['merge_mcp_json'](desktop, servers, 'claude-desktop'), desktop)
+
+    def test_antigravity_keeps_its_own_servers_and_switches(self):
+        own = {'command': 'o', 'disabled': True}
+        # What Antigravity or its user put in a provided entry stays; the settings' keys are replaced.
+        zotero = {'command': 'old', 'args': ['x'], 'serverUrl': 'http://old', 'disabledTools': ['t'], 'headers': {}}
+        existing = {'mcpServers': {'own': own, 'zotero': zotero, 'beeper': {'url': 'http://b'}}, 'x': 1}
+        servers = {'zotero': {'command': 'z', 'args': [], 'env': {'W': 'false'}}, 'beeper': None}
+        output = merge['merge_mcp_json'](json.dumps(existing), servers, 'antigravity')
+        self.assertEqual(
+            json.loads(output),
+            {
+                'mcpServers': {
+                    'own': own,
+                    'zotero': {'disabledTools': ['t'], 'headers': {}, **servers['zotero']},
+                },
+                'x': 1,
+            },
+        )
+        self.assertEqual(merge['merge_mcp_json'](output, servers, 'antigravity'), output)
 
 
 class CodexMergeTests(unittest.TestCase):

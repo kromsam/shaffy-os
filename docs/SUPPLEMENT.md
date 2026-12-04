@@ -181,7 +181,7 @@ with names relative to the home, preserving all unlisted XDG entries, as
 | Key | Value and effect | Without it | Applied by |
 | --- | --- | --- | --- |
 | `ai.pstack.enabled` | Global pstack activation for Claude Code and Codex (default true). False keeps the plugin installed and requires native project opt-in; new repos start off. | Public default applies. | home |
-| `ai.mcp_servers.NAME` | An MCP server, `{enabled, command, args, env}` or, for a streamable HTTP server that runs on its own, `{enabled, url}`, merged into `~/.claude.json`, Claude Desktop's `~/.config/Claude/claude_desktop_config.json` and `~/.codex/config.toml`. `enabled` defaults to `true`; `false` removes that named entry from every client. Claude Desktop's file takes no `url` servers. A leading `~/` in `command` means the home. A name the defaults already have (`beeper`, `zotero`) is changed key by key; a new enabled name needs a `command` or a `url`. Other entries stay, and deleting a name from the supplement alone does not remove an existing entry. | The default `zotero` server; the default `beeper` server stays off until `enabled: true`. | home |
+| `ai.mcp_servers.NAME` | An MCP server, `{enabled, command, args, env}` or, for a streamable HTTP server that runs on its own, `{enabled, url}`, merged into `~/.claude.json`, Claude Desktop's `~/.config/Claude/claude_desktop_config.json` and `~/.codex/config.toml`, and with the `antigravity` integration managed into Antigravity's `~/.gemini/config/mcp_config.json`. `enabled` defaults to `true`; `false` removes that named entry from every client. Claude Desktop's file takes no `url` servers. A leading `~/` in `command` means the home. A name the defaults already have (`beeper`, `zotero`) is changed key by key; a new enabled name needs a `command` or a `url`. Other entries stay, and deleting a name from the supplement alone does not remove an existing entry. | The default `zotero` server; the default `beeper` server stays off until `enabled: true`. | home |
 | `ai.claude_plugins` | Claude Code plugins beside pstack, each `PLUGIN@MARKETPLACE: OWNER/REPO`, the GitHub repository of its marketplace. The home apply enables each in `~/.claude/settings.json` and declares its marketplace; the workspace installer installs and updates it. Deleting a name leaves the plugin as it is ([other Claude Code plugins](WORKSPACE-TOOLS.md#other-claude-code-plugins)). | pstack alone. | home |
 
 ### lazyvim
@@ -383,6 +383,7 @@ its files and creates its activation only while the supplement asks for it:
 
 | Integration | What it manages |
 | --- | --- |
+| `antigravity` | Antigravity's MCP servers, the same as Claude Code's and Codex's, for a supplement that installs Antigravity. |
 | `backup` | The daily verified home backup, weekly maintenance and monthly full check, as user timers. Needs the `backup` settings. |
 | `nextcloud` | The Nextcloud client's login autostart entry. |
 | `reaper` | REAPER's PipeWire audio settings and the yabridge configuration. |

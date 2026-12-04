@@ -87,19 +87,37 @@ def merge_codex(text, servers, pstack=None):
     return merge_tables(text, 'marketplaces', {PSTACK_MARKETPLACE: marketplace})
 
 
-def merge_claude(text, servers, typed=True):
-    """Claude Code's entries name their transport. Claude Desktop's file holds commands only,
-    without one; it reaches HTTP servers through its own connectors and extensions."""
+# The keys a server's settings write (mcp_servers()), and serverUrl, Antigravity's old name for url.
+SETTINGS_KEYS = {'command', 'args', 'env', 'url', 'serverUrl'}
+
+# How each client with a JSON `mcpServers` file writes a server, from its settings and the entry
+# the file holds now; None leaves it out there.
+MCP_ENTRY = {
+    # Claude Code's entries name their transport.
+    'claude': lambda spec, current: {'type': 'http' if 'url' in spec else 'stdio', **spec},
+    # Claude Desktop's file holds commands only, without a transport; it reaches HTTP servers
+    # through its own connectors and extensions.
+    'claude-desktop': lambda spec, current: spec if 'command' in spec else None,
+    # Antigravity's app and CLI share one file, which takes the settings' keys as Codex does.
+    # What Antigravity or its user put beside them stays: disabled, disabledTools, headers.
+    'antigravity': lambda spec, current: {
+        **{key: value for key, value in current.items() if key not in SETTINGS_KEYS},
+        **spec,
+    },
+}
+
+
+def merge_mcp_json(text, servers, client='claude'):
     result = json.loads(text) if text.strip() else {}
     original = copy.deepcopy(result)
     for name, spec in servers.items():
         if spec is None:
             result.get('mcpServers', {}).pop(name, None)
-        elif typed:
-            transport = 'http' if 'url' in spec else 'stdio'
-            result.setdefault('mcpServers', {})[name] = {'type': transport, **spec}
-        elif 'command' in spec:
-            result.setdefault('mcpServers', {})[name] = spec
+            continue
+        current = result.get('mcpServers', {}).get(name)
+        entry = MCP_ENTRY[client](spec, current if isinstance(current, dict) else {})
+        if entry is not None:
+            result.setdefault('mcpServers', {})[name] = entry
     if result == original and text.strip():
         return text
     # A modifier may be rendering a new file. Empty TOML is valid; empty JSON
@@ -210,12 +228,10 @@ if __name__ == '__main__':
             output = merge_codex_hooks(text, bound_hooks(data, codex=True))
         elif sys.argv[1] == 'codex':
             output = merge_codex(text, servers, enabled)
-        elif sys.argv[1] == 'claude':
-            output = merge_claude(text, servers)
-        elif sys.argv[1] == 'claude-desktop':
-            output = merge_claude(text, servers, typed=False)
+        elif sys.argv[1] in MCP_ENTRY:
+            output = merge_mcp_json(text, servers, sys.argv[1])
         else:
-            raise ValueError('expected claude, claude-desktop, claude-settings, codex or codex-hooks')
+            raise ValueError(f'expected {", ".join(MCP_ENTRY)}, claude-settings, codex or codex-hooks')
     except Exception as error:  # refuse to rewrite the file on invalid settings
         sys.exit(f'merge-ai-config: cannot read the Shaffy OS settings: {error}')
     sys.stdout.write(output)

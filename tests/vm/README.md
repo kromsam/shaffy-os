@@ -245,9 +245,9 @@ answer, and in a Niri session that suspends the guest instead.
 `tests/fixtures/supplements/vm/config.yaml` is `supplement.example` with
 a synthetic identity and five managed integrations:
 `reaper`, `ssh`, `syncthing`, `zettlr` and `zotero`. The other catalogued
-integrations need outside services and stay unrequested: `nextcloud` a
-Nextcloud server, `backup` an SFTP repository and one verified backup before its
-timers start.
+integrations stay unrequested: `nextcloud` needs a Nextcloud server, `backup` an
+SFTP repository and one verified backup before its timers start, and
+`antigravity` an application that Shaffy OS does not install.
 `tests/test_vm_kit.py` fails when `defaults/integrations.yml` gains an
 integration that neither list accounts for.
 

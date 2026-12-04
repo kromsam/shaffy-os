@@ -73,6 +73,19 @@ zotero:
     line: "Path=shaffy.default"
     hint: "stop Zotero and move the profile with scripts/move-zotero-profile.py --apply"
 
+# Antigravity is not a public default; a supplement that installs it gets the same MCP
+# servers as Claude Code and Codex. Its folders are listed so that they are not created
+# while it is not managed. A file Antigravity already wrote is adopted first.
+antigravity:
+  scope: home
+  description: Antigravity's MCP servers, the same as Claude Code's and Codex's; its other settings, agents and account are its own
+  targets:
+    - .gemini
+    - .gemini/config
+    - .gemini/config/mcp_config.json
+  activation:
+    - {kind: config-key, file: "~/.gemini/config/mcp_config.json", keys: [mcpServers]}
+
 backup:
   scope: home
   description: The daily verified home backup, weekly maintenance and monthly full check, as user timers
