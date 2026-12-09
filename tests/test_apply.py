@@ -173,6 +173,25 @@ class HomeApplyTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn('(0 target(s) changed)', second.stdout)
 
+    def test_an_mcp_server_reaches_only_the_agents_it_names_and_converges(self):
+        self.attach()
+        first = self.shaffy('apply', '--home')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        desktop = self.home / '.config/Claude/claude_desktop_config.json'
+        self.assertIn('notes', json.loads(desktop.read_text())['mcpServers'])
+        config = self.supplement / 'config.yaml'
+        config.write_text(config.read_text().replace('    notes:\n', '    notes:\n      agents: [codex]\n'))
+        applied = self.shaffy('apply', '--home')
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertIn('notes', tomllib.loads(self.codex())['mcp_servers'])
+        for path in (self.home / '.claude.json', desktop):
+            servers = json.loads(path.read_text())['mcpServers']
+            self.assertNotIn('notes', servers)
+            self.assertIn('zotero', servers)
+        second = self.shaffy('apply', '--home')
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn('(0 target(s) changed)', second.stdout)
+
     def test_changed_unit_files_alone_still_ask_for_a_reload(self):
         from shaffy.apply import HomeApply
 

@@ -94,7 +94,7 @@ SETTINGS_KEYS = {'command', 'args', 'env', 'url', 'serverUrl'}
 # the file holds now; None leaves it out there.
 MCP_ENTRY = {
     # Claude Code's entries name their transport.
-    'claude': lambda spec, current: {'type': 'http' if 'url' in spec else 'stdio', **spec},
+    'claude-code': lambda spec, current: {'type': 'http' if 'url' in spec else 'stdio', **spec},
     # Claude Desktop's file holds commands only, without a transport; it reaches HTTP servers
     # through its own connectors and extensions.
     'claude-desktop': lambda spec, current: spec if 'command' in spec else None,
@@ -107,7 +107,7 @@ MCP_ENTRY = {
 }
 
 
-def merge_mcp_json(text, servers, client='claude'):
+def merge_mcp_json(text, servers, client='claude-code'):
     result = json.loads(text) if text.strip() else {}
     original = copy.deepcopy(result)
     for name, spec in servers.items():
@@ -195,17 +195,15 @@ def merge_claude_settings(text, pstack, hooks=None, plugins=None):
     return json.dumps(result, indent=2, ensure_ascii=False) + '\n'
 
 
-def mcp_servers():
-    """Effective MCP entries, with ~/ expanded and disabled entries marked for removal."""
-    from shaffy.fastload import load_data
-
-    servers = load_data(REPO)['shaffy']['settings']['ai']['mcp_servers']
+def mcp_servers(servers, client):
+    """The client's MCP entries, with ~/ expanded, and None for a server that is disabled or
+    meant for other agents, which removes that named entry."""
     entries = {}
     for name, spec in servers.items():
-        if not spec.get('enabled', True):
+        if not spec.get('enabled', True) or client not in spec.get('agents', [client]):
             entries[name] = None
             continue
-        entry = {key: value for key, value in spec.items() if key != 'enabled'}
+        entry = {key: value for key, value in spec.items() if key not in ('enabled', 'agents')}
         if 'command' in entry:
             entry['command'] = os.path.expanduser(spec['command'])
             entry.setdefault('args', [])
@@ -220,7 +218,7 @@ if __name__ == '__main__':
 
         data = load_data(REPO)['shaffy']
         enabled = data['settings']['ai'].get('pstack', {}).get('enabled')
-        servers = mcp_servers()
+        servers = mcp_servers(data['settings']['ai']['mcp_servers'], sys.argv[1])
         if sys.argv[1] == 'claude-settings':
             plugins = data['settings']['ai'].get('claude_plugins')
             output = merge_claude_settings(text, enabled, bound_hooks(data), plugins)
