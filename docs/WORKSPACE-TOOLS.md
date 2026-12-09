@@ -78,6 +78,11 @@ Set `ai.mcp_servers.NAME.enabled: false` in the supplement to remove that named
 server from every client on a home apply. Omitting its name leaves an existing
 entry alone.
 
+`ai.mcp_servers.NAME.agents` gives a server only to the agents it lists,
+`claude-code`, `claude-desktop`, `codex` and `antigravity`, and removes that
+named entry from the others: a remote server that Claude reaches through a
+claude.ai connector can go to Codex and Antigravity alone.
+
 A server is a command the client starts (`command`, `args`, `env`) or the
 address of a streamable HTTP server that runs on its own (`url`). Claude
 Desktop's configuration holds commands only, so it leaves address servers out;

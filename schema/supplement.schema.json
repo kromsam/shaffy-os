@@ -604,6 +604,15 @@
           "type": "string",
           "pattern": "^https?://[^\\s]+$"
         },
+        "agents": {
+          "description": "The agents that get this server; without it, every agent does. Each other agent's file loses this named entry on home apply.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": ["claude-code", "claude-desktop", "codex", "antigravity"]
+          }
+        },
         "args": {
           "type": "array",
           "items": {
