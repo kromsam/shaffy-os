@@ -80,7 +80,7 @@ print(json.dumps({"commit": commit, "depends": needed}))
     cd "${recipe}"
     export BUILDDIR="${build}/work" PKGDEST="${build}/out" SRCDEST="${build}/src"
     makepkg --force --noconfirm >&2
-    package=$(makepkg --packagelist | grep -m1 "/${name}-[^/]*\.pkg\.tar\.[a-z]*$")
+    package=$(grep -m1 "/${name}-[^/]*\.pkg\.tar\.[a-z]*$" < <(makepkg --packagelist))
     [[ -f ${package} ]] || {
       echo "build-aur-package: makepkg did not produce ${name}" >&2
       exit 1
