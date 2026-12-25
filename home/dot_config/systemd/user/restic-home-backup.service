@@ -26,6 +26,8 @@ ReadWritePaths=%h/.cache/restic-home %h/.local/state/shaffy/home-backup
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 Restart=on-failure
 RestartSec=30min
+# Files that cannot be read stay so until somebody acts; another full run half an hour later does not help.
+RestartPreventExitStatus=3
 
 [Install]
 WantedBy=default.target

@@ -64,9 +64,13 @@ created or restored by hand.
 
 Each run backs up the home with `--one-file-system` and `--exclude-caches`.
 The public exclusions are regenerable caches, the Trash and Docker's data; the
-settings add personal ones. Routine backup never prunes. Maintenance first inspects its
-dry-run selection and refuses any snapshot outside this home's host, path and
-tags, then prunes and checks.
+settings add personal ones. Routine backup never prunes. Maintenance plans the
+retention first, refuses a plan with any snapshot outside this home's host, path
+and tags, then removes exactly the planned snapshots, prunes and checks. The last
+verified snapshot always stays, also when the policy prefers a later snapshot of
+the same day, week or month that was never verified. Without a receipt for this
+repository whose snapshot is still there, maintenance removes nothing; a
+successful `restic-home backup` lets it continue.
 
 Only the home is backed up, and not all of it. Rootless Docker keeps its images
 and volumes in `~/.local/share/docker`, which is left out: many of those files
@@ -74,6 +78,31 @@ belong to the containers' users, restic cannot read them, and a backup that cann
 read a file does not complete cleanly. Export databases into the rest of the home
 with each database's own dump tool, and repeat the export after changes worth
 keeping.
+
+### When a backup stops
+
+`./bin/shaffy status` shows when the last backup was verified. While later runs
+are not, it also shows when the last one began, why it failed, and the age of the
+newest incomplete snapshot. It says `OVERDUE` once no run has been verified for
+three days, counted from the first run that was not. After a laptop was off for
+two weeks, `status` therefore shows a backup of 14 days ago without that word; the
+timer catches up within minutes of the login. restic-home keeps this in
+`~/.local/state/shaffy/home-backup/unverified.json`.
+
+One file or folder that restic cannot read, often one that root created in the
+home, makes a run incomplete. Its snapshot is kept and holds everything else, but
+it does not count as verified. The run ends with exit status 3, which the service
+does not retry, because the file stays unreadable until you act. `status` and
+the service's journal name the path. Then do one of these, and run
+`restic-home backup`:
+
+- Take the path back with `sudo chown -R "$USER": PATH`, or remove it, if nothing
+  needs it as root's.
+- Add it to `backup.excludes` in the supplement and run `./bin/shaffy apply
+  --home`.
+
+Other failures, such as a server that is away, are retried every half hour, up to
+four runs in six hours, and again by the next night's timer.
 
 Private backup progress and errors are in `~/.cache/restic-home/backup.jsonl` and
 `backup.stderr`. The user services serialize operations with a local lock and the
@@ -102,7 +131,10 @@ snapshot; `restic-home check` reads and verifies all repository data.
 The tests create a temporary repository with a snapshot of another host, back up
 a synthetic home, and check that verification restores the marker and random
 unchanged files but never hidden or excluded ones, that a file changed after the
-backup is not sampled, that retention selects only this home's snapshots, that
+backup is not sampled, that maintenance removes only what the policy drops from
+this home's snapshots, that each of its guards stops it before anything is
+removed, that the last verified snapshot survives twenty days of incomplete runs
+with the weekly maintenance in between, that
 corrupted samples, an unpinned or different repository and settings rendered for
 another home are refused, and that without a receipt there is no verified backup.
 

@@ -24,6 +24,7 @@ import random
 import re
 import secrets
 import subprocess
+import sys
 import time
 
 MODES = [
@@ -41,11 +42,31 @@ MODES = [
 SAMPLES = 3  # random files restored after each backup, besides the marker
 SAMPLE_LIMIT = 64 * 1024 * 1024  # larger files are not sampled, to keep verification short
 ATTEMPTS = 40
+UNREADABLE_LIMIT = 20  # paths kept in the record of an incomplete run
+EXIT_INCOMPLETE = 3  # as restic's own; the service does not retry it
 
 
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+class IncompleteError(RuntimeError):
+    """restic saved a snapshot, but could not read every file."""
+
+    def __init__(self, snapshot_id, unreadable):
+        self.snapshot = {
+            'snapshot_id': snapshot_id,
+            'completed_at': datetime.now(UTC).isoformat(),
+            'unreadable': unreadable[:UNREADABLE_LIMIT],
+            'unreadable_count': len(unreadable),
+        }
+        shown = ', '.join(map(repr, unreadable[:3])) + (', ...' if len(unreadable) > 3 else '')
+        super().__init__(
+            f'The backup is incomplete: restic could not read {shown or "every file"}. The snapshot holds everything '
+            'else, but does not count as verified. Make these paths readable for you, or add them to backup.excludes '
+            'in the supplement and apply the home; then run restic-home backup'
+        )
 
 
 def load_settings(home):
@@ -96,6 +117,20 @@ def parse_backup_summary(path):
     return summary
 
 
+def parse_unreadable(path):
+    """The paths restic could not read, from its JSON messages on standard error."""
+    paths = []
+    for line in path.read_text(errors='replace').splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        # The scan only estimates the size; a path that matters fails again in the archival.
+        if isinstance(record, dict) and record.get('message_type') == 'error' and record.get('during') != 'scan':
+            paths.append(str(record.get('item')))
+    return list(dict.fromkeys(paths))
+
+
 def save_json(path, value):
     temp = path.with_suffix('.tmp')
     with temp.open('w') as stream:
@@ -129,6 +164,8 @@ class Backup:
         self.config = home / '.config/restic-home'
         self.cache = home / '.cache/restic-home'
         self.state = home / '.local/state/shaffy/home-backup'
+        self.receipt = self.state / 'last-success.json'
+        self.unverified = self.state / 'unverified.json'
         for directory in (self.cache, self.state):
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         for name in ['password', 'id_ed25519', 'ssh_config', 'known_hosts', 'excludes']:
@@ -155,9 +192,38 @@ class Backup:
         ]
 
     def last_receipt(self):
-        receipt = self.state / 'last-success.json'
-        require(receipt.exists(), 'There is no verified backup yet; run restic-home backup')
-        return json.loads(receipt.read_text())
+        require(self.receipt.exists(), 'There is no verified backup yet; run restic-home backup')
+        return json.loads(self.receipt.read_text())
+
+    def attempt(self):
+        """Make a verified backup, and until one succeeds record since when and why not.
+
+        `./bin/shaffy status` reads the record (lib/shaffy/backup.py). It counts only while it is
+        newer than the receipt, so a verified backup ends it without another write.
+        """
+        now = datetime.now(UTC).isoformat()
+        record = {'since': now}
+        try:
+            earlier = json.loads(self.unverified.read_text())
+            if not self.receipt.exists() or earlier['since'] > self.last_receipt()['completed_at']:
+                record |= earlier
+        except OSError, ValueError, KeyError, TypeError:
+            pass
+        record |= {'started_at': now, 'error': None}
+        save_json(self.unverified, record)
+        try:
+            self.repository()
+            self.backup()
+        except Exception as error:
+            if isinstance(error, IncompleteError):
+                record['incomplete'] = error.snapshot
+            failure = (
+                f'restic stopped with exit status {error.returncode}'
+                if isinstance(error, subprocess.CalledProcessError)
+                else str(error)
+            )
+            save_json(self.unverified, record | {'error': failure})
+            raise
 
     def run(self, *args, **kwargs):
         return subprocess.run([*self.command, *args], env=self.env, check=True, **kwargs)
@@ -317,6 +383,8 @@ class Backup:
             result = subprocess.run(
                 [*self.command, *args, str(self.home)], env=self.env, stdout=out, stderr=err, check=False
             )
+        if result.returncode == EXIT_INCOMPLETE:
+            raise IncompleteError(parse_backup_summary(stdout).get('snapshot_id'), parse_unreadable(stderr))
         require(
             result.returncode == 0,
             f'Backup did not complete cleanly (exit {result.returncode}); inspect private {stderr}',
@@ -349,17 +417,24 @@ class Backup:
             'files': summary.get('total_files_processed'),
             'bytes': summary.get('total_bytes_processed'),
         }
-        save_json(self.state / 'last-success.json', receipt)
+        save_json(self.receipt, receipt)
         print(json.dumps({k: v for k, v in receipt.items() if k != 'samples'}))
 
     def retention(self, apply=False):
+        """Plan the retention, and with APPLY remove exactly the snapshots the plan names.
+
+        The policy keeps the newest snapshot of a day, week or month, which can be one that an
+        incomplete or unverified run left behind. The last verified snapshot therefore always stays.
+        """
         existing = self.snapshots()
         allowed = {snapshot['id'] for snapshot in existing}
+        receipt = self.last_receipt() if apply or self.receipt.exists() else {}
         groups = self.json(*retention_args(self.settings), '--dry-run', '--json')
         remove = [s for group in groups for s in (group.get('remove') or [])]
         for snapshot in remove:
             verify_snapshot(snapshot, self.settings)
             require(snapshot['id'] in allowed, 'Retention selected an unexpected snapshot')
+        remove = [snapshot['id'] for snapshot in remove if snapshot['id'] != receipt.get('snapshot_id')]
         print(
             json.dumps(
                 {
@@ -370,13 +445,13 @@ class Backup:
             )
         )
         if apply:
-            receipt = self.last_receipt()
             require(
                 receipt['status'] == 'verified' and receipt['repository_id'] == self.repository(),
                 'Verify a successful backup before enabling maintenance',
             )
-            require(receipt['snapshot_id'] in allowed, 'Last verified backup is missing')
-            self.run(*retention_args(self.settings), '--prune')
+            require(receipt['snapshot_id'] in allowed, 'The last verified backup is missing; run restic-home backup')
+            if remove:
+                self.run('forget', '--prune', *remove)
             self.run('check')
 
 
@@ -403,6 +478,9 @@ def main():
         if args.mode == 'init':
             backup.init()
             return
+        if args.mode == 'backup':
+            backup.attempt()
+            return
         repo_id = backup.repository(allow_unpinned=args.mode == 'inspect')
         if args.mode == 'inspect':
             snapshots = backup.json('snapshots', '--json')
@@ -422,8 +500,8 @@ def main():
             )
         elif args.mode == 'snapshots':
             print(json.dumps(backup.snapshots(), indent=2))
-        elif args.mode in ['backup', 'dry-run']:
-            backup.backup(dry_run=args.mode == 'dry-run')
+        elif args.mode == 'dry-run':
+            backup.backup(dry_run=True)
         elif args.mode in ['retention-plan', 'maintenance']:
             backup.retention(apply=args.mode == 'maintenance')
         elif args.mode == 'verify':
@@ -438,5 +516,8 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except IncompleteError as error:
+        print(f'STOP: {error}', file=sys.stderr)
+        raise SystemExit(EXIT_INCOMPLETE) from None
     except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError, KeyError) as error:
         raise SystemExit(f'STOP: {error}') from None

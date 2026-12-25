@@ -380,7 +380,7 @@ as ordinary files and settings; remove what you no longer want by hand:
 | `./bin/shaffy apply --system [--tags ROLE,...]` | Applies the system through Ansible, all roles or only the tagged ones. Refuses without a terminal. |
 | `./bin/shaffy apply --resume` | Finishes an interrupted home or system operation from its captured settings. |
 | `./bin/shaffy apply [--system] --abandon` | Gives up an operation that cannot be resumed and names the snapshots and copies to review; deletes nothing. |
-| `./bin/shaffy status [--no-drift]` | Reports the binding, the checkout, unfinished work, integrations and drift from the source. |
+| `./bin/shaffy status [--no-drift]` | Reports the binding, the checkout, unfinished work, integrations, the last verified home backup and drift from the source. |
 | `./bin/shaffy outdated [--no-pins]` | Reports what can be updated: packages, the AUR, firmware, mise tools, user installs, LazyVim plugins, the Shaffy OS release and the supplement's profiles, and, without `--no-pins`, this repository's pins and expired transitions, which are the maintainers'. Changes nothing. |
 | `./bin/shaffy update [--skip-packages]` | Updates the packages, the AUR, the mise tools and the user installs, in order; stops at the first failure. |
 | `./bin/shaffy supplement attach --supplement PATH` or `--none` | Binds an unbound installation to a supplement, or to the public defaults alone; applies nothing. `--adopt-system-record` recognises the root record of an earlier system apply. |
