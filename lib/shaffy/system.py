@@ -31,7 +31,6 @@ from .records import (
     RecordError,
     Records,
     current_target,
-    disagreements,
     now,
     read_root_record,
     root_events,
@@ -39,6 +38,26 @@ from .records import (
 )
 from .selection import SelectionError, bound_supplement, state_dir
 from .source import manifest as source_manifest
+
+
+def root_stands(uid, op):
+    """Where root stands with a system operation of the user record:
+
+    held      root's record holds it: it can be resumed or abandoned
+    complete  it is the last one root completed, so only the wrapper's last step is missing
+    ended     root abandoned it, or completed it and others since (/home was restored)
+    lost      root started it, but its record was replaced or removed
+    untaken   root changed nothing
+    """
+    root = read_root_record(uid) or {'pending': None, 'last_completed_op': None}
+    events = {event.get('event') for event in root_events(uid, op)}
+    if root['pending'] and root['pending']['op'] == op:
+        return 'held'
+    if root['last_completed_op'] == op and not root['pending']:
+        return 'complete'
+    if events & {'abandoned', 'phase-done', 'complete'}:
+        return 'ended'
+    return 'lost' if events & {'phase-start', 'resume-start'} else 'untaken'
 
 
 def _in_container():
@@ -86,9 +105,7 @@ class SystemApply:
                 'run ./bin/shaffy supplement attach --adopt-system-record'
             )
         if root:
-            problems = disagreements(record, root)
-            if problems:
-                raise ApplyError('the user and root records disagree:\n  ' + '\n  '.join(problems))
+            self.records.check_agreement(record, root)
         self._ready()
 
     def _environment(self, operation):
@@ -211,9 +228,14 @@ class SystemApply:
         return 0
 
     # -- recovery ------------------------------------------------------------
-    def _root_holds(self, record, op):
-        root = read_root_record(record['target']['uid'])
-        return root, bool(root and root['pending'] and root['pending']['op'] == op)
+    def _clear(self, record, op, reason, stands):
+        """Drop the user's side of an operation. Root's record names this installation once root took the
+        operation, also when it was the first and never completed, so the user record knows it from now on."""
+        self.records.append(op, 'abandoned', reason=reason, root=stands)
+        if stands != 'untaken' and read_root_record(record['target']['uid']):
+            record['system']['bound'] = True
+        record['pending'] = None
+        self.records.write(record)
 
     def resume(self):
         with self.records.lock():
@@ -223,21 +245,32 @@ class SystemApply:
             op = pending['op']
             self.tags = pending.get('tags')  # a resume runs the roles the operation began with
             if Path(pending['checkout']) != self.checkout:
-                raise ApplyError(f'operation {op} began in {pending["checkout"]}; resume it there')
-            root, holds = self._root_holds(record, op)
-            if root and root['last_completed_op'] == op and not root['pending']:
+                raise ApplyError(
+                    f'operation {op} began in {pending["checkout"]}; resume it there, '
+                    'or run ./bin/shaffy apply --abandon'
+                )
+            stands = root_stands(record['target']['uid'], op)
+            if stands == 'complete':
                 return self._complete(record)
-            if not holds:
-                if any(e.get('event') == 'phase-start' for e in root_events(record['target']['uid'], op)):
-                    raise ApplyError(
-                        f'the root journal shows operation {op} started, but the root record does '
-                        'not hold it (was / rolled back?); see ./bin/shaffy status'
-                    )
-                self.records.append(op, 'abandoned', reason='root never took the operation')
-                record['pending'] = None
-                self.records.write(record)
+            if stands == 'lost':
+                raise ApplyError(
+                    f'the root journal shows operation {op} started, but the root record, which was replaced or '
+                    'removed since, does not hold it; review the system against the snapper pre snapshots in '
+                    f'{root_state()}/targets/{record["target"]["uid"]}.journal.jsonl, then run '
+                    './bin/shaffy apply --abandon'
+                )
+            if stands == 'ended':
+                self._clear(record, op, 'root had ended the operation', stands)
                 self.out(
-                    f'System operation {op} had not reached root and is cleared. Run ./bin/shaffy apply --system again.'
+                    f'Root had already completed or abandoned system operation {op}; it is cleared here too. '
+                    'Run ./bin/shaffy apply --system to apply the settings as they are now.'
+                )
+                return 0
+            if stands == 'untaken':
+                self._clear(record, op, 'root never took the operation', stands)
+                self.out(
+                    f'System operation {op} had not reached root, or / was restored to before it, and is cleared. '
+                    'Run ./bin/shaffy apply --system again.'
                 )
                 return 0
             try:
@@ -268,12 +301,12 @@ class SystemApply:
             op = pending['op'] if pending else (root['pending']['op'] if root and root['pending'] else None)
             if not op:
                 raise ApplyError('there is no unfinished system operation to abandon')
-            if pending and root and root['last_completed_op'] == op and not root['pending']:
+            stands = root_stands(target['uid'], op)
+            if pending and stands == 'complete':
                 # Root finished it: this is step 3 of the protocol, not an abandonment.
                 return self._complete(record)
-            holds = bool(root and root['pending'] and root['pending']['op'] == op)
             record = record or {'target': target}
-            if holds:
+            if stands == 'held':
                 self._ready()
                 self.out(f'Abandoning system operation {op} as root; sudo asks for your password.')
                 if self._run_play(
@@ -281,10 +314,10 @@ class SystemApply:
                     {'op': op, 'action': 'abandon', 'target': self._target(record), 'checkout': str(self.checkout)},
                 ):
                     raise ApplyError(f'root could not abandon operation {op}; see the output above')
-            self.records.append(op, 'abandoned', reason='abandoned by the user', root=holds)
             if pending:
-                record['pending'] = None
-                self.records.write(record)
+                self._clear(record, op, 'abandoned by the user', stands)
+            else:
+                self.records.append(op, 'abandoned', reason='abandoned by the user', root=stands)
             target = record['target']
         self.out(
             f'System operation {op} is abandoned; nothing was deleted. The system may be partly changed: '

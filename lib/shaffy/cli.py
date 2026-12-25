@@ -250,6 +250,13 @@ def _fail(message):
     return 1
 
 
+def _unfinished(record):
+    return _fail(
+        f'operation {record["pending"]["op"]} is unfinished; run ./bin/shaffy apply --resume first, '
+        'or --abandon if it cannot be resumed'
+    )
+
+
 def attach(args):
     """Bind this installation to a supplement, or record that it uses none."""
     from shaffy.loader import SettingsError, load
@@ -280,7 +287,10 @@ def attach(args):
                 if existing and existing['system']['bound']:
                     return _fail('this installation already knows its root record')
                 if existing and existing['binding'] != binding:
-                    return _fail('the selected supplement is not the one this installation is bound to')
+                    return _fail(
+                        'the selected supplement is not the one this installation is bound to; '
+                        'run ./bin/shaffy supplement rebind --path PATH with it first'
+                    )
                 mismatches = [
                     label
                     for label, mine, theirs in (
@@ -351,7 +361,7 @@ def _print_affected_integrations():
 def rebind(args):
     """Move the binding to a relocated supplement or another checkout."""
     from shaffy.loader import SettingsError, load
-    from shaffy.records import LockedError, RecordError, Records
+    from shaffy.records import ABANDON_ROOT, LockedError, RecordError, Records, read_root_record
     from shaffy.selection import SelectionError
 
     records = Records()
@@ -362,7 +372,7 @@ def rebind(args):
                 return _fail('this installation is not bound; use ./bin/shaffy supplement attach')
             records.check_target(record)
             if record['pending']:
-                return _fail(f'operation {record["pending"]["op"]} is unfinished; resolve it before rebinding')
+                return _unfinished(record)
             op = operation_id()
             if args.path:
                 selection = load(ROOT, supplement=args.path)['shaffy']['selection']
@@ -373,8 +383,14 @@ def rebind(args):
                         f'not {old["supplement_id"]}; add --new-id to change it deliberately'
                     )
                 new = {'mode': 'supplement', 'path': selection['path'], 'supplement_id': selection['supplement_id']}
-                if record['system']['bound']:
-                    # The root record moves first, in the same operation.
+                root = read_root_record(record['target']['uid']) if record['system']['bound'] else None
+                if root and root['pending']:
+                    return _fail(
+                        f'root holds system operation {root["pending"]["op"]}; review it, then run {ABANDON_ROOT}'
+                    )
+                if root:
+                    # The root record moves first, in the same operation. Without one, as after / was
+                    # restored to an earlier snapshot, the next system apply writes it with this binding.
                     from shaffy.apply import ApplyError
                     from shaffy.system import SystemApply
 
@@ -445,7 +461,7 @@ def integration(args):
                 return _fail('this installation is not bound; use ./bin/shaffy supplement attach')
             records.check_target(record)
             if record['pending']:
-                return _fail(f'operation {record["pending"]["op"]} is unfinished; resolve it first')
+                return _unfinished(record)
             book = ledger.Ledger(records.dir)
             target = {'uid': record['target']['uid'], 'home': record['target']['home']}
             owned = book.read(target)
@@ -516,6 +532,7 @@ def status(args):
     """Report the binding, checkout, unfinished work, recent events and drift."""
     from shaffy.records import RecordError, Records, disagreements, read_root_record, root_events
     from shaffy.source import release
+    from shaffy.system import root_stands
 
     records = Records()
     try:
@@ -558,15 +575,26 @@ def status(args):
                 for e in root_events(target['uid'], pending['op'])
                 if e.get('event') in ('phase-start', 'resume-start')
             ]
-            if starts:
-                print(
-                    f'  The system may be partly changed. Snapper pre snapshots {starts[-1]["pre"]}; run '
-                    './bin/shaffy apply --resume to finish from the captured settings.'
-                )
-            elif root_events(target['uid'], pending['op']):
+            stands = root_stands(target['uid'], pending['op'])
+            if stands == 'untaken':
+                print('  Root has not taken it. Run ./bin/shaffy apply --resume to clear it.')
+            elif stands == 'complete':
+                print('  Root has completed it. Run ./bin/shaffy apply --resume to record that.')
+            elif stands == 'ended':
+                print('  Root is done with it. Run ./bin/shaffy apply --resume to clear it.')
+            elif stands == 'held' and not starts:
                 print('  Root took the operation but changed nothing yet. Run ./bin/shaffy apply --resume.')
             else:
-                print('  Root has not taken it. Run ./bin/shaffy apply --resume to clear it.')
+                print(
+                    f'  The system may be partly changed. Snapper pre snapshots {starts[-1]["pre"]}; '
+                    + (
+                        'run ./bin/shaffy apply --resume to finish from the captured settings, or '
+                        './bin/shaffy apply --abandon if it cannot be resumed.'
+                        if stands == 'held'
+                        else 'review it, then run ./bin/shaffy apply --abandon: root no longer holds the operation, '
+                        'so it cannot be resumed.'
+                    )
+                )
         elif pending:
             print(f'  Began in checkout {pending["checkout"]}.')
             starts = [
@@ -590,24 +618,21 @@ def status(args):
                 f'{root["last_completed_op"] or "none"}; unfinished '
                 f'{root["pending"]["op"] if root["pending"] else "none"}'
             )
-            for problem in (
-                disagreements(record, root)
-                if record['system']['bound']
-                else [
-                    'a root record exists but the user record does not know it; run '
-                    './bin/shaffy supplement attach --adopt-system-record'
-                ]
-            ):
+            own = pending and pending['scope'] == 'system'  # what to do about it is said above
+            problems = disagreements(record, root) if record['system']['bound'] and not own else []
+            for problem in problems:
                 print(f'  Records disagree: {problem}')
-            if root['pending'] and not (pending and pending['op'] == root['pending']['op']):
+            if problems or (root['pending'] and not own):
+                print(f'  To settle it, {records.settlement(record, root)}')
+            if not record['system']['bound'] and not own:
                 print(
-                    '  Root holds an operation this user record does not (was / rolled back?); '
-                    'review it, then run ./bin/shaffy apply --system --abandon'
+                    '  Records disagree: a root record exists but the user record does not know it; run '
+                    './bin/shaffy supplement attach --adopt-system-record'
                 )
+        elif record['system']['bound']:
+            print('System: bound, but the root record is missing; run ./bin/shaffy apply --system to write it again')
         else:
-            print(
-                f'System: {"bound, but the root record is missing" if record["system"]["bound"] else "not applied yet"}'
-            )
+            print('System: not applied yet')
     if record:
         from shaffy.ledger import Ledger
 
@@ -974,8 +999,9 @@ def apply(args):
         from shaffy.system import run as run_system
 
         return run_system(ROOT, pending['op'], resume=True)
-    # --system --abandon also clears a root `pending` the user record does not know (after a rollback).
-    if args.abandon and (system_pending or (args.system and not pending)):
+    # --system --abandon also clears a root `pending` the user record does not know (after a rollback),
+    # and never touches an unfinished home operation beside it.
+    if args.abandon and (system_pending or args.system):
         from shaffy.system import run as run_system
 
         return run_system(ROOT, None, abandon=True)

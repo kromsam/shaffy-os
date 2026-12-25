@@ -177,9 +177,13 @@ class RootStepTests(unittest.TestCase):
         code, _, err = self.run_step('begin', op='op-2', capture_dir=second['directory'])
         self.assertEqual(code, 1)
         self.assertIn('system operation op-1 is unfinished', err)
-        code, _, err = self.run_step('begin', op='op-2', uid=4343, capture_dir=second['directory'])
+        with mock.patch.object(root_op, '_account_exists', return_value=True):
+            code, _, err = self.run_step('begin', op='op-2', uid=4343, capture_dir=second['directory'])
         self.assertEqual(code, 1)
-        self.assertIn('of another user is unfinished', err)
+        self.assertIn('of another user, tester, is unfinished', err)
+        # Nobody could ever finish or abandon it for an account that was removed.
+        code, _, err = self.run_step('begin', op='op-2', uid=4343, capture_dir=second['directory'])
+        self.assertEqual(code, 0, err)
 
     def test_a_changed_capture_is_refused(self):
         (self.capture / 'supplement/config.yaml').write_text('# changed after the capture\n')
@@ -465,7 +469,7 @@ class WrapperTests(unittest.TestCase):
         self.pending()
         self.root_journal('begin', 'phase-start')
         self.root()
-        with self.assertRaisesRegex(self.system.ApplyError, 'rolled back'):
+        with self.assertRaisesRegex(self.system.ApplyError, 'replaced or removed.*apply --abandon'):
             self.resume()
 
     def test_abandoning_an_operation_root_never_took_clears_the_user_side(self):
@@ -532,7 +536,7 @@ class WrapperTests(unittest.TestCase):
         self.user['system']['bound'] = True
         self.records.write(self.user)
         self.root(binding={'mode': 'supplement', 'path': '/elsewhere', 'supplement_id': 'x'})
-        with self.assertRaisesRegex(self.system.ApplyError, 'records disagree'):
+        with self.assertRaisesRegex(self.system.RecordError, 'records disagree'):
             self.system.SystemApply(ROOT, out=lambda _: None).start('op-10')
 
     def test_the_test_adapter_is_refused_outside_a_container(self):
