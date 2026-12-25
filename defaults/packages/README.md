@@ -19,6 +19,9 @@ removed only because they are listed, with `pacman -R`, keeping their
 dependencies and private profiles. A supplement's `packages.extra` installs
 additional repository packages, `packages.omit` leaves group packages out without uninstalling them, and
 `packages.remove` removes more; the `packages` role owns extras and removals.
+Neither list can remove what the machine starts with, such as a kernel, the
+firmware, the boot hook or the network manager. To remove a kernel or firmware
+you no longer use, run `sudo pacman -R NAME` yourself.
 To uninstall a public package and keep it from being installed again, list it
 in both `omit` and `remove` and apply all system roles, or at least the
 `packages` role and the package's group role.

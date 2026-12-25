@@ -819,7 +819,11 @@ and changes nothing else.
   then belongs to the application; an apply never overwrites it.
 - `packages.omit` never uninstalls. Packages are removed only because they are
   listed, in the supplement's `packages.remove` or in the public
-  `defaults/packages/retired.yml`.
+  `defaults/packages/retired.yml`. Neither list can name what the machine needs
+  to start or to be repaired: every load refuses the names in `PROTECTED`
+  (`lib/shaffy/packages.py`), and the `packages` role refuses every package that
+  owns a kernel, firmware, a part of the boot images, the boot loader or the
+  network manager on this machine, before it installs or removes anything.
 - MCP entries are merged by name into the AI clients: Claude Code, Claude
   Desktop, Codex and, while the `antigravity` integration is managed,
   Antigravity. Setting `ai.mcp_servers.NAME.enabled: false` removes that
