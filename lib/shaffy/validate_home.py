@@ -19,7 +19,13 @@ SKIP_DIRS = {'.cache', '__pycache__'}
 
 
 def _run(command, timeout=60):
-    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+    """Its exit status and output; a program that hangs or cannot start is a failure with that as its output."""
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return 1, f'{command[0]} did not finish within {timeout} seconds'
+    except OSError as error:
+        return 1, f'{command[0]} did not run: {error}'
     return result.returncode, ANSI.sub('', result.stdout + result.stderr).strip()
 
 

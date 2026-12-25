@@ -12,10 +12,11 @@ import os
 from pathlib import Path
 import tempfile
 
-from .records import RecordError, now
+from .records import RecordError, lacking, now, read_json
 
 LEDGER_VERSION = 1
 REVERSIBLE = ('wants-link', 'autostart')
+ENTRY = ('scope', 'state', 'activation')  # what every entry holds
 
 
 class Ledger:
@@ -23,14 +24,26 @@ class Ledger:
         self.path = Path(directory) / 'ledger.json'
 
     def read(self, target=None):
-        try:
-            data = json.loads(self.path.read_text())
-        except FileNotFoundError:
+        def lacks(data):
+            entries = data.get('integrations')
+            if not isinstance(entries, dict):
+                return 'integrations'
+            found = [f'integrations.{name}.{part}' for name in entries for part in ENTRY]
+            return lacking(data, ('ledger_version', *found))
+
+        data = read_json(
+            self.path,
+            'the ownership ledger',
+            lacks,
+            'run ./bin/shaffy apply, which names each integration to adopt again',
+        )
+        if data is None:
             return {'ledger_version': LEDGER_VERSION, 'target': target, 'integrations': {}}
-        except (OSError, ValueError) as error:
-            raise RecordError(f'the ownership ledger {self.path} is unreadable: {error}') from error
-        if not isinstance(data, dict) or data.get('ledger_version') != LEDGER_VERSION:
-            raise RecordError(f'the ownership ledger {self.path} has an unknown ledger_version')
+        if data['ledger_version'] != LEDGER_VERSION:
+            raise RecordError(
+                f'the ownership ledger {self.path} has an unknown ledger_version; another release of Shaffy OS '
+                'wrote it, so run the command from a checkout of that release'
+            )
         return data
 
     def write(self, data):

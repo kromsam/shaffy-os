@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -171,6 +172,26 @@ class FakeSnapper:
         return len(lines) + 1
 
 
+def read_record(path):
+    """The record at PATH, or None without one; a damaged one is refused with how to replace it."""
+    try:
+        record = json.loads(path.read_text())
+        parts = (record['target']['uid'], record['target']['user'], record['target']['home'], record['binding'])
+        parts += (record['last_completed_op'], record['phases'], record['pending'] and record['pending']['op'])
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError) as error:
+        problem = {KeyError: f'it has no {error}', TypeError: 'it holds no record'}.get(type(error), error)
+        raise RootError(
+            f'the root record {path} is damaged: {problem}. Move it aside: '
+            f'sudo {shlex.join(["mv", str(path), f"{path}.damaged"])}; then run ./bin/shaffy apply --system, '
+            'as its user, which writes a new one'
+        ) from error
+    if record.get('record_version') != RECORD_VERSION:
+        raise RootError(f'{path} has an unknown record_version')
+    return record
+
+
 def _account_exists(uid):
     """Nobody can resume or abandon the operation of an account that was removed, so it holds nothing up."""
     try:
@@ -258,15 +279,7 @@ class Operation:
             os.umask(umask)
 
     def read_record(self):
-        try:
-            record = json.loads(self.record_path.read_text())
-        except FileNotFoundError:
-            return None
-        except (OSError, ValueError) as error:
-            raise RootError(f'{self.record_path} is unreadable: {error}') from error
-        if record.get('record_version') != RECORD_VERSION:
-            raise RootError(f'{self.record_path} has an unknown record_version')
-        return record
+        return read_record(self.record_path)
 
     # -- begin ---------------------------------------------------------------
     def _copy_capture(self):
@@ -352,8 +365,8 @@ class Operation:
         for other in sorted(self.targets.glob('*.json')):
             if other == self.record_path:
                 continue
-            held = json.loads(other.read_text())
-            if held.get('pending') and _account_exists(held['target']['uid']):
+            held = read_record(other)
+            if held['pending'] and _account_exists(held['target']['uid']):
                 user = held['target']['user']
                 raise RootError(
                     f'system operation {held["pending"]["op"]} of another user, {user}, is unfinished; {user} has to '
@@ -417,7 +430,10 @@ class Operation:
         a capture holds only the root steps of a record change and goes."""
         kept = set()
         for path in self.targets.glob('*.json'):
-            pending = json.loads(path.read_text()).get('pending')
+            try:
+                pending = read_record(path)['pending']
+            except RootError:
+                return  # it may hold an operation whose copy is still needed
             if pending:
                 kept.add(pending['op'])
         for journal in self.targets.glob('*.journal.jsonl'):
@@ -519,7 +535,7 @@ def main(argv):
     try:
         operation = Operation(args)
         result = getattr(operation, args.action)()
-    except RootError as error:
+    except (RootError, OSError) as error:  # a full disk, a program that is missing
         print(f'shaffy: {error}', file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))

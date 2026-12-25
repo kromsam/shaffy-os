@@ -297,6 +297,35 @@ class HomeApply:
         for stale in old[KEEP_RUNS - 1 :]:
             shutil.rmtree(stale, ignore_errors=True)
 
+    def _prepare(self, pending, description, folder):
+        """All that comes before the first change to the home: the preflight, the pre snapshot and the copies.
+        Returns (problems, None) or ([], start), what `phase-start` or `resume-start` journals."""
+        problems = self._preflight(pending)
+        if problems:
+            return problems, None
+        changing = pending.pop('_changing')
+        changes_units = any(relative.startswith(UNITS) for _, relative in changing)
+        self.units_changed = changes_units or self._units_owed()
+        try:
+            pre = self.prerequisites.snapshot('pre', description)
+        except ApplyError as error:
+            return [str(error)], None
+        return [], {
+            'pre_snapshot': pre,
+            'copies': str(self._copy_before(pending['op'], changing, folder)),
+            'changing': len(changing),
+            'units': changes_units,
+            'passes': [chezmoi.name for chezmoi in self.passes],
+        }
+
+    def _withdraw(self, record, problems, **details):
+        """End an operation that has written nothing: nobody has to resume or abandon it."""
+        op = record['pending']['op']
+        self.records.append(op, 'phase-not-started', problems=problems, **details)
+        record['pending'] = None
+        self.records.write(record)
+        shutil.rmtree(Path(self.state) / 'runs' / op, ignore_errors=True)
+
     def _require_record(self, record):
         """What every command needs. A resume or an abandon needs no more: it works from what the operation
         froze, and must stay possible when the root record was restored to an earlier moment."""
@@ -383,31 +412,18 @@ class HomeApply:
             )
             self.records.write(record)
             _fault('after-pending', self.prerequisites)
-            problems = self._preflight(record['pending'])
+            try:
+                problems, start = self._prepare(record['pending'], f'shaffy {op} home', 'before')
+            except BaseException as error:  # Ctrl-C or a full disk
+                self._withdraw(record, [f'{type(error).__name__}: {error}'])
+                raise
             if problems:
-                self.records.append(op, 'phase-not-started', problems=problems)
-                record['pending'] = None
-                self.records.write(record)
-                shutil.rmtree(Path(self.state) / 'runs' / op, ignore_errors=True)
+                self._withdraw(record, problems)
                 raise ApplyError('preflight failed; nothing was changed:\n  ' + '\n  '.join(problems))
-            changing = record['pending'].pop('_changing')
             transitions = record['pending'].pop('_transitions')
-            changes_units = any(relative.startswith(UNITS) for _, relative in changing)
-            self.units_changed = changes_units or self._units_owed()
-            pre = self.prerequisites.snapshot('pre', f'shaffy {op} home')
-            copies = self._copy_before(op, changing, 'before')
-            self.records.append(
-                op,
-                'phase-start',
-                phase='home',
-                pre_snapshot=pre,
-                copies=str(copies),
-                changing=len(changing),
-                units=changes_units,
-                passes=[chezmoi.name for chezmoi in self.passes],
-            )
+            self.records.append(op, 'phase-start', phase='home', **start)
             _fault('after-phase-start', self.prerequisites)
-            return self._write(record, pre, copies, len(changing), transitions, resumed=False)
+            return self._write(record, start, transitions, resumed=False)
 
     def resume(self):
         with self.records.lock():
@@ -456,32 +472,19 @@ class HomeApply:
                 self.records.append(op, 'source-changed', during='resume', source=current)
                 pending['source'] = current
                 self.records.write(record)
-            problems = self._preflight(pending)
+            # A resume that stopped while it copied left a folder that no event names; keep it and use the next.
+            attempt = len(list((Path(self.state) / 'runs' / op).glob('before-resume-*'))) + 1
+            problems, start = self._prepare(pending, f'shaffy {op} home resume {attempt}', f'before-resume-{attempt}')
             if problems:
                 self.records.append(op, 'resume-refused', problems=problems)
                 raise ApplyError(
                     f'cannot resume operation {op} yet; this attempt changed nothing:\n  '
                     + '\n  '.join(problems)
-                    + '\n  Fix the cause and resume, or run ./bin/shaffy apply --abandon.'
+                    + '\n  Fix the cause, then run ./bin/shaffy apply --resume (or --abandon).'
                 )
-            changing = pending.pop('_changing')
             transitions = pending.pop('_transitions')
-            changes_units = any(relative.startswith(UNITS) for _, relative in changing)
-            self.units_changed = changes_units or self._units_owed()
-            # A resume that stopped while it copied left a folder that no event names; keep it and use the next.
-            attempt = len(list((Path(self.state) / 'runs' / op).glob('before-resume-*'))) + 1
-            pre = self.prerequisites.snapshot('pre', f'shaffy {op} home resume {attempt}')
-            copies = self._copy_before(op, changing, f'before-resume-{attempt}')
-            self.records.append(
-                op,
-                'resume-start',
-                pre_snapshot=pre,
-                copies=str(copies),
-                changing=len(changing),
-                units=changes_units,
-                passes=[chezmoi.name for chezmoi in self.passes],
-            )
-            return self._write(record, pre, copies, len(changing), transitions, resumed=True)
+            self.records.append(op, 'resume-start', **start)
+            return self._write(record, start, transitions, resumed=True)
 
     def abandon(self):
         with self.records.lock():
@@ -501,10 +504,12 @@ class HomeApply:
             )
             record['pending'] = None
             self.records.write(record)
+            try:
+                entries, damage = self.ledger.read()['integrations'], None
+            except RecordError as error:  # the operation has ended all the same
+                entries, damage = {}, error
             unsettled = sorted(
-                name
-                for name, entry in self.ledger.read()['integrations'].items()
-                if (entry.get('transition') or {}).get('op') == op
+                name for name, entry in entries.items() if (entry.get('transition') or {}).get('op') == op
             )
         if starts:
             self.out(
@@ -517,6 +522,8 @@ class HomeApply:
             )
         else:
             self.out(f'Operation {op} is abandoned; it had written nothing.')
+        if damage:
+            self.out(f'Note: {damage}')
         for name in unsettled:
             self.out(
                 f'Integration {name} was changing; review it, then run ./bin/shaffy integration '
@@ -524,8 +531,9 @@ class HomeApply:
             )
         return 0
 
-    def _write(self, record, pre, copies, changing, transitions, resumed):
+    def _write(self, record, start, transitions, resumed):
         pending = record['pending']
+        pre, copies = start['pre_snapshot'], start['copies']
         op = pending['op']
         before = None
         if transitions:
@@ -550,7 +558,7 @@ class HomeApply:
                 )
         if desktop_key.differs(self.key, Path.home()):
             desktop_key.install(self.key, Path.home())
-        return self._finish(record, pre, copies, changing)
+        return self._finish(record, pre, copies, start['changing'])
 
     def _apply(self, chezmoi, record, pre, copies, before, resumed):
         """Apply one pass; the first may find chezmoi's state taken before anything was written."""
@@ -566,16 +574,11 @@ class HomeApply:
                     f'another chezmoi command is running; this resume of operation {op} '
                     'changed nothing. Run ./bin/shaffy apply --resume when it has finished.'
                 )
-            self.records.append(
-                op, 'phase-not-started', problems=['another chezmoi command is running'], pre_snapshot=pre
-            )
             if before is not None:
                 # Nothing was written, so the transitions this operation announced never began.
                 self.ledger.write(before)
                 self.records.append(op, 'ledger-intent-withdrawn')
-            record['pending'] = None
-            self.records.write(record)
-            shutil.rmtree(Path(self.state) / 'runs' / op, ignore_errors=True)
+            self._withdraw(record, ['another chezmoi command is running'], pre_snapshot=pre)
             raise ApplyError(
                 'another chezmoi command is running; nothing was changed. '
                 'Run ./bin/shaffy apply again when it has finished.'
@@ -614,7 +617,14 @@ class HomeApply:
             self.records.append(
                 op, 'ledger-done', transitions=[{'integration': name, 'to': to} for name, to in settled]
             )
-        post = self.prerequisites.snapshot('post', f'shaffy {op} home', pre=pre)
+        try:
+            post = self.prerequisites.snapshot('post', f'shaffy {op} home', pre=pre)
+        except ApplyError as error:
+            self.records.append(op, 'phase-failed', problems=[str(error)])
+            raise ApplyError(
+                f'{error}\n  The home is applied, but operation {op} stays unfinished without that snapshot. '
+                'Fix the cause, then run ./bin/shaffy apply --resume (or --abandon).'
+            ) from error
         current = source_manifest(self.checkout)
         if current['sha256'] != pending['source']['sha256']:
             self.records.append(op, 'source-changed', during='apply', source=current, post_snapshot=post)
@@ -724,7 +734,11 @@ class HomeApply:
                 'pkill -x noctalia; niri msg action spawn -- noctalia'
             )
         # templates-apply writes the Niri colour include, so the whole Niri configuration is checked again.
-        niri = subprocess.run(['niri', 'validate'], capture_output=True, text=True, check=False)
+        try:
+            niri = subprocess.run(['niri', 'validate'], capture_output=True, text=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.out(f'Note: niri validate did not run ({error}); the home is applied.')
+            return
         if niri.returncode:
             self.out(
                 'Warning: niri validate fails after Noctalia applied its templates:\n'

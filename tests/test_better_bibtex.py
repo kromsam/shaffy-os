@@ -35,7 +35,8 @@ class BetterBibTeXTests(unittest.TestCase):
     def ledger(self, state):
         path = self.home / '.local/state/shaffy/ledger.json'
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'ledger_version': 1, 'integrations': {'zotero': {'state': state}}}))
+        entry = {'scope': 'home', 'state': state, 'activation': []}
+        path.write_text(json.dumps({'ledger_version': 1, 'integrations': {'zotero': entry}}))
 
     def install(self, payload=PAYLOAD):
         with (
