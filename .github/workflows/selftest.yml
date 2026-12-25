@@ -29,7 +29,7 @@ jobs:
         run: >-
           pacman -Syu --needed --noconfirm git python python-yaml python-jsonschema python-jinja
           chezmoi niri noctalia fish tmux base-devel wayland libxkbcommon
-          mise uv gitleaks reuse xdg-user-dirs desktop-file-utils restic
+          mise uv gitleaks reuse xdg-user-dirs desktop-file-utils
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # gitleaks scans every commit

@@ -19,10 +19,11 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shaffy import backup as records
+from support import host_test
 
 PATH = ROOT / 'home/private_dot_local/bin/executable_restic-home'
-RESTIC = '/usr/bin/restic'
 loader = importlib.machinery.SourceFileLoader('home_backup', str(PATH))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 module = importlib.util.module_from_spec(spec)
@@ -191,8 +192,7 @@ class StatusTests(unittest.TestCase):
         self.assertIn('in the future: check the clock', self.report())
 
 
-# CI installs restic, so there a missing one fails these tests instead of skipping them.
-@unittest.skipUnless(os.path.exists(RESTIC) or 'CI' in os.environ, 'needs restic')
+@host_test("a real restic; CI's system job runs these, tests/container/system.sh", paths=('/usr/bin/restic',))
 class RealRepositoryTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
