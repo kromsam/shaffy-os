@@ -1,9 +1,9 @@
 """An apply stopped after any task of a role, and then resumed, leaves the change in effect.
 
 Each role's production tasks run in a temporary tree, with programs that keep what is on disk apart
-from what the running system has loaded. A copy of the tree after each task that writes is what a stop
-there leaves; the role then runs again in every copy. A resume that finds the files already right and
-skips the reload leaves the disk and the running system different.
+from what the running system has loaded. A copy of the tree after each task that changed something is
+what a stop there leaves. The role runs again in every copy that has a changed file not yet loaded. A
+resume that finds the files already right and skips the reload leaves the two different.
 """
 
 import json
@@ -48,6 +48,7 @@ match [Path(sys.argv[0]).name, *sys.argv[1:]]:
         if str(options.get('daemon_reload', False)).lower() == 'true':
             shutil.rmtree(loaded / 'units', ignore_errors=True)
             shutil.copytree(units, loaded / 'units')
+            print('changed')
         name = options.get('name')
         running = loaded / f'running/{name}'
         if name and (options['state'] == 'restarted' or not running.exists()):
@@ -105,8 +106,8 @@ def production_tasks(role, name='main.yml'):
         if 'ansible.builtin.import_tasks' in task:
             for inner in production_tasks(role, task['ansible.builtin.import_tasks']):
                 yield inner | {'when': conditions(task) + conditions(inner)}
-        elif name != 'preflight.yml' or 'ansible.builtin.stat' in task:  # what it requires is tested elsewhere
-            yield task
+        elif name != 'preflight.yml' or '/etc/systemd' in str(task) or '-pending' in str(task):
+            yield task  # the preflight's requirements are tested elsewhere
 
 
 @unittest.skipUnless(_controller_ready(), 'the mise controller is not installed')
@@ -123,7 +124,7 @@ class OwedReloadTests(unittest.TestCase):
             (self.bin / name).symlink_to('systemd')
 
     def write_role(self, role):
-        """The role, with a copy of its tree after every task that can write when `stops` is set."""
+        """The role, with a copy of its tree after every task that changes something when `stops` is set."""
         target = self.root / 'roles' / role
         shutil.copytree(ROOT / 'roles' / role, target, ignore=shutil.ignore_patterns('meta'))
         steps = []
@@ -132,16 +133,22 @@ class OwedReloadTests(unittest.TestCase):
             service = step.pop('ansible.builtin.systemd_service', None)
             if service:
                 step['ansible.builtin.command'] = {'argv': [str(self.bin / 'systemd'), json.dumps(service)]}
-                step['register'] = '__fake_service'
-                step['changed_when'] = "'changed' in __fake_service['stdout']"
+                step['register'] = '__step'
+                step['changed_when'] = "'changed' in __step['stdout']"
             if 'ansible.builtin.assert' in step:  # what the machine must have is not the subject here
                 continue
             steps.append(step)
-            if 'ansible.builtin.stat' in step or step.get('changed_when') is False:
+            if step.keys() & {'ansible.builtin.stat', 'ansible.builtin.meta'} or step.get('changed_when') is False:
                 continue
+            step.setdefault('register', '__step')
             name = re.sub(r'\W+', '-', task['name'].lower())
             copy = f'{{{{ stops }}}}/{number:02}-{name}'
-            steps.append({'ansible.builtin.command': {'argv': ['cp', '-a', '{{ rig }}', copy]}, 'when': "stops != ''"})
+            steps.append(
+                {
+                    'ansible.builtin.command': {'argv': ['cp', '-a', '{{ rig }}', copy]},
+                    'when': ["stops != ''", f"{step['register']}['changed']"],
+                }
+            )
         (target / 'tasks/main.yml').write_text(yaml.safe_dump(steps))
 
     def play(self, role, shaffy, rigs, stops=''):
@@ -161,7 +168,7 @@ class OwedReloadTests(unittest.TestCase):
         }
         (self.root / 'play.yml').write_text(yaml.safe_dump([play]))
         command, env = bootstrap.ansible_command(
-            ROOT, 'ansible-playbook', '-i', str(self.root / 'inventory.yml'), '-f', '8', str(self.root / 'play.yml')
+            ROOT, 'ansible-playbook', '-i', str(self.root / 'inventory.yml'), '-f', '4', str(self.root / 'play.yml')
         )
         env |= {'ANSIBLE_ROLES_PATH': str(self.root / 'roles'), 'ANSIBLE_PIPELINING': '1'}
         played = subprocess.run(command, env=env, cwd=ROOT, capture_output=True, text=True, timeout=600, check=False)
@@ -175,16 +182,30 @@ class OwedReloadTests(unittest.TestCase):
         for folder in (rig / 'var/lib/shaffy', rig / 'etc/systemd/system', rig / 'loaded', stops):
             folder.mkdir(parents=True)
         before(rig)
+        untouched = self.files(rig / 'etc')
         self.play(role, shaffy, [rig], stops)
-        rigs = sorted(stops.iterdir())
-        self.assertGreater(len(rigs), 2)
-        self.play(role, shaffy, rigs)
-        for stopped in rigs:
+        found, wanted = in_effect(rig)
+        self.assertEqual(found, wanted)
+        owing = [
+            stopped
+            for stopped in sorted(stops.iterdir())
+            if self.files(stopped / 'etc') != untouched and in_effect(stopped)[0] != wanted
+        ]
+        self.assertTrue(owing)
+        output = self.play(role, shaffy, [rig, *owing])
+        self.assertRegex(output, r'whole +: .*changed=0 ')  # a second apply changes nothing
+        for stopped in owing:
             with self.subTest(stopped_after=stopped.name):
-                found, wanted = in_effect(stopped)
-                self.assertEqual(found, wanted)
+                self.assertEqual(in_effect(stopped)[0], wanted)
                 self.assertEqual(list(stopped.rglob('*-pending')), [])
-        self.assertIn('changed=0 ', self.play(role, shaffy, rigs[:1]))
+
+    def files(self, folder):
+        """What each file under FOLDER holds, a link its target."""
+        return {
+            path.relative_to(folder): os.readlink(path) if path.is_symlink() else path.read_text()
+            for path in folder.rglob('*')
+            if path.is_symlink() or path.is_file()
+        }
 
     def file(self, rig, name, text):
         (rig / name).parent.mkdir(parents=True, exist_ok=True)
