@@ -48,10 +48,14 @@ LOADER = 'EFI/limine/limine_x64.efi'
 LOCK = '/run/lock/boot-partition.lock'
 # What a loader problem after a rebuild asks of the person; the next apply rebuilds and checks again.
 UNBOOTABLE = (
-    'Do not restart until it is solved: sudo limine-mkinitcpio shows what its boot hooks report, and with '
+    "Do not restart until it is solved; if you must, turn Secure Boot off in the firmware's setup first, and the "
+    'loader starts without its signature. sudo limine-mkinitcpio shows what its boot hooks report, and with '
     'Secure Boot, sudo /usr/bin/python3 -I scripts/configure-secure-boot.py shows the boot chain. The next '
     'apply rebuilds the boot images and checks them again'
 )
+# The boot hooks that take limine.conf's checksum out of the loader before a rebuild changes limine.conf, and
+# enrol the new one after it. Without the first, a rebuild that stops half-way leaves a loader that refuses to start.
+BOOT_HOOKS = (('pre', 'limine-reset-enroll'), ('post', 'limine-enroll-config'))
 # The files the entry tool reads, in its order (load_config in /usr/lib/limine/limine-common-functions).
 LIMINE_CONFIG = (
     '/usr/share/limine-entry-tool.d/*.conf',
@@ -87,6 +91,15 @@ def active_lines(path):
     return [line for line in path.read_text().splitlines() if not line.lstrip().startswith('#')]
 
 
+def flush(path):
+    """Have a file's content, or a folder's names, on the disk before anything that follows from them."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def write(path, text):
     """Replace a file whole, keeping its mode: an interrupted write leaves the old one."""
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
@@ -97,6 +110,14 @@ def write(path, text):
         os.fsync(handle.fileno())
     os.chmod(temporary, mode)
     os.replace(temporary, path)
+    flush(path.parent)
+
+
+def remove(path):
+    """Remove a file, if it is there, before anything that follows from its absence."""
+    if path.exists():
+        path.unlink()
+        flush(path.parent)
 
 
 def fstab_block(uuid):
@@ -148,7 +169,7 @@ def kernel_entries(text, machine_id, names):
 def limine_settings(path):
     """KEY=value settings as CachyOS's Limine tools read them, the last one winning; they take
     ENABLE_ENROLL_LIMINE_CONFIG from /etc/default/limine only. `path` maps a name to the root this runs on.
-    configure-hibernation.py and configure-boot-splash.py hold this function and the three below alike."""
+    configure-hibernation.py and configure-boot-splash.py hold this function and the four below alike."""
     values = {}
     for pattern in LIMINE_CONFIG:
         if pattern == '/etc/default/limine':
@@ -160,6 +181,20 @@ def limine_settings(path):
                 if match:
                     values[match[1]] = match[2].removesuffix('"').removeprefix('"')
     return values
+
+
+def missing_boot_hooks(path):
+    """The boot hooks a rebuild needs where Limine's configuration is enrolled and that do not run here."""
+    return [
+        f'no hook in /etc/boot/hooks/{kind}.d/ runs {tool}'
+        for kind, tool in BOOT_HOOKS
+        if not any(
+            not hook.name.endswith('.disabled')
+            and os.access(hook, os.X_OK)
+            and tool in (os.readlink(hook) if hook.is_symlink() else hook.name)
+            for hook in path(f'/etc/boot/hooks/{kind}.d').glob('*')
+        )
+    ]
 
 
 def limine_mkinitcpio(path, run, conf, enrolled):
@@ -274,6 +309,8 @@ class Hibernation:
         if source.exists() and not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+            flush(target)
+            flush(target.parent)
 
     def config_files(self, pattern):
         folder, _, name = pattern.rpartition('/')
@@ -307,17 +344,11 @@ class Hibernation:
         settings = limine_settings(self.path)
         if settings.get('ENABLE_UKI') == 'yes':
             raise RuntimeError('ENABLE_UKI=yes: power.hibernation cannot read the command line inside a unified image')
-        hooks = self.path('/etc/boot/hooks/post.d')
-        enrols = hooks.is_dir() and any(
-            not hook.name.endswith('.disabled')
-            and os.access(hook, os.X_OK)
-            and 'limine-enroll-config' in (os.readlink(hook) if hook.is_symlink() else hook.name)
-            for hook in hooks.iterdir()
-        )
-        if settings.get('ENABLE_ENROLL_LIMINE_CONFIG') == 'yes' and not enrols:
+        missing = missing_boot_hooks(self.path)
+        if settings.get('ENABLE_ENROLL_LIMINE_CONFIG') == 'yes' and missing:
             raise RuntimeError(
-                "Limine's configuration is enrolled (ENABLE_ENROLL_LIMINE_CONFIG=yes), but no hook in "
-                '/etc/boot/hooks/post.d/ runs limine-enroll-config: Limine would refuse regenerated entries'
+                "Limine's configuration is enrolled (ENABLE_ENROLL_LIMINE_CONFIG=yes), but "
+                f'{" and ".join(missing)}: a rebuild could leave a loader that refuses to start'
             )
         esp = settings.get('ESP_PATH') or next(
             (c for c in ('/efi', '/boot', '/boot/efi', '/limine') if (self.mount(c) or {}).get('fstype') == 'vfat'), ''
@@ -498,15 +529,15 @@ class Hibernation:
         """Write the drop-in, or remove it with text None, and check that the entry tool now gives each kernel
         the new resume and otherwise the same command line; else put the old drop-in back."""
         path = self.path(DROPIN)
-        previous = path.read_text() if path.exists() else None
         pending = self.record.get('regenerate', False)
+        previous = path.read_text() if path.exists() else None
         old, new = dropin_tokens(previous), dropin_tokens(text)
         before = {kernel: self.configured(kernel) for kernel in kernels}
         self.copy(DROPIN)
         self.keep(regenerate=True, resume=new or old)
         try:
             if text is None:
-                path.unlink()
+                remove(path)
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 write(path, text)
@@ -521,7 +552,7 @@ class Hibernation:
                     )
         except BaseException:
             if previous is None:
-                path.unlink(missing_ok=True)
+                remove(path)
             else:
                 write(path, previous)
             self.keep(regenerate=pending)
@@ -655,8 +686,10 @@ class Hibernation:
         ours = [f'resume=UUID={fs["uuid"]}', f'resume_offset={offset}']
         text = HEADER + f'KERNEL_CMDLINE[default]+="{" ".join(ours)}"\n'
         path = self.path(DROPIN)
-        if (path.read_text() if path.exists() else None) != text:
+        if (path.read_text() if path.exists() else None) != text or self.record.get('regenerate'):
             if self.act(f'write {DROPIN} with {" ".join(ours)}'):
+                if self.record.get('regenerate'):  # a run that stopped may have left it before checking it
+                    remove(path)
                 self.replace_dropin(text, kernels)
         else:
             for kernel in kernels:

@@ -40,10 +40,14 @@ LOADER = 'EFI/limine/limine_x64.efi'
 LOCK = '/run/lock/boot-partition.lock'
 # What a loader problem after a rebuild asks of the person; the next apply rebuilds and checks again.
 UNBOOTABLE = (
-    'Do not restart until it is solved: sudo limine-mkinitcpio shows what its boot hooks report, and with '
+    "Do not restart until it is solved; if you must, turn Secure Boot off in the firmware's setup first, and the "
+    'loader starts without its signature. sudo limine-mkinitcpio shows what its boot hooks report, and with '
     'Secure Boot, sudo /usr/bin/python3 -I scripts/configure-secure-boot.py shows the boot chain. The next '
     'apply rebuilds the boot images and checks them again'
 )
+# The boot hooks that take limine.conf's checksum out of the loader before a rebuild changes limine.conf, and
+# enrol the new one after it. Without the first, a rebuild that stops half-way leaves a loader that refuses to start.
+BOOT_HOOKS = (('pre', 'limine-reset-enroll'), ('post', 'limine-enroll-config'))
 # The files the entry tool reads, in its order (load_config in /usr/lib/limine/limine-common-functions).
 LIMINE_CONFIG = (
     '/usr/share/limine-entry-tool.d/*.conf',
@@ -107,6 +111,15 @@ def module(theme_file):
     return found[1]
 
 
+def flush(path):
+    """Have a file's content, or a folder's names, on the disk before anything that follows from them."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def write(path, data):
     """Replace a file whole, mode 0644: an interrupted write leaves the old one."""
     temporary = path.with_name(f'.{path.name}.new')
@@ -116,12 +129,13 @@ def write(path, data):
         os.fsync(handle.fileno())
     os.chmod(temporary, 0o644)
     os.replace(temporary, path)
+    flush(path.parent)
 
 
 def limine_settings(path):
     """KEY=value settings as CachyOS's Limine tools read them, the last one winning; they take
     ENABLE_ENROLL_LIMINE_CONFIG from /etc/default/limine only. `path` maps a name to the root this runs on.
-    configure-hibernation.py and configure-boot-splash.py hold this function and the three below alike."""
+    configure-hibernation.py and configure-boot-splash.py hold this function and the four below alike."""
     values = {}
     for pattern in LIMINE_CONFIG:
         if pattern == '/etc/default/limine':
@@ -133,6 +147,20 @@ def limine_settings(path):
                 if match:
                     values[match[1]] = match[2].removesuffix('"').removeprefix('"')
     return values
+
+
+def missing_boot_hooks(path):
+    """The boot hooks a rebuild needs where Limine's configuration is enrolled and that do not run here."""
+    return [
+        f'no hook in /etc/boot/hooks/{kind}.d/ runs {tool}'
+        for kind, tool in BOOT_HOOKS
+        if not any(
+            not hook.name.endswith('.disabled')
+            and os.access(hook, os.X_OK)
+            and tool in (os.readlink(hook) if hook.is_symlink() else hook.name)
+            for hook in path(f'/etc/boot/hooks/{kind}.d').glob('*')
+        )
+    ]
 
 
 def limine_mkinitcpio(path, run, conf, enrolled):
@@ -228,6 +256,8 @@ class Splash:
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
+            flush(target)
+            flush(target.parent)
 
     def theme_files(self):
         """{name: content} of shaffy-os: the theme file and wordmark from the repository, and every other
@@ -275,17 +305,11 @@ class Splash:
                 'KERNEL_CMDLINE[default] in /etc/default/limine and reboot, or set desktop.boot_splash: false'
             )
         # With an enrolled configuration, Limine refuses entries whose checksum no hook re-enrolled.
-        hooks = self.path('/etc/boot/hooks/post.d')
-        enrols = hooks.is_dir() and any(
-            not hook.name.endswith('.disabled')
-            and os.access(hook, os.X_OK)
-            and 'limine-enroll-config' in (os.readlink(hook) if hook.is_symlink() else hook.name)
-            for hook in hooks.iterdir()
-        )
-        if limine_settings(self.path).get('ENABLE_ENROLL_LIMINE_CONFIG') == 'yes' and not enrols:
+        missing = missing_boot_hooks(self.path)
+        if limine_settings(self.path).get('ENABLE_ENROLL_LIMINE_CONFIG') == 'yes' and missing:
             raise RuntimeError(
-                "Limine's configuration is enrolled (ENABLE_ENROLL_LIMINE_CONFIG=yes), but no hook in "
-                '/etc/boot/hooks/post.d/ runs limine-enroll-config: Limine would refuse the rebuilt entries'
+                "Limine's configuration is enrolled (ENABLE_ENROLL_LIMINE_CONFIG=yes), but "
+                f'{" and ".join(missing)}: a rebuild could leave a loader that refuses to start'
             )
         plugin = self.path(f'/usr/lib/plymouth/{module(theme_file)}.so')
         if not plugin.is_file():
