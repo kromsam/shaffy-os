@@ -278,7 +278,7 @@ class WayOutTests(RecoveryTests):
     def test_a_root_record_for_another_home_is_moved_aside_as_it_says(self):
         self.applied()
         path = self.machine.root / f'shaffy/targets/{USERS["ada"]}.json'
-        path.write_text(path.read_text().replace(str(self.machine.homes / 'ada'), '/home/elsewhere'))
+        path.write_text(path.read_text().replace(str(self.machine.homes / 'ada'), '/srv/elsewhere'))
         for goal in (('apply',), ('apply', '--system')):
             self.assertIn(f'move {path} aside', self.shaffy(*goal, code=1))
         path.rename(path.with_suffix('.aside'))
