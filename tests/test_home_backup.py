@@ -220,7 +220,12 @@ class RealRepositoryTests(unittest.TestCase):
         make_the_password_cheap(root / 'repository', b'fixture')
 
     def client(self, **changes):
-        return module.Backup(self.home, {**self.settings, **changes})
+        backup = module.Backup(self.home, {**self.settings, **changes})
+        # What restic prints for a person would end up between the results of the tests.
+        backup.run = lambda *args, **kwargs: module.Backup.run(
+            backup, *args, **{'stdout': subprocess.DEVNULL, **kwargs}
+        )
+        return backup
 
     def pinned(self, **changes):
         return self.client(repository_id=self.backup.repository(allow_unpinned=True), **changes)
