@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -25,15 +26,15 @@ GUID = '01234567-89ab-cdef-0123-456789abcdef'  # another vendor's variables
 EFI_GLOBAL = SCRIPT['EFI_GLOBAL']
 KERNEL = 'linux-cachyos'
 DEFAULTS = 'ESP_PATH="/boot"\nKERNEL_CMDLINE[default]+="quiet splash rw rootflags=subvol=/@"\n'
-# The loader as limine-install deploys it: an empty slot for the configuration's checksum.
-LOADER = b'MZ limine 12 [' + b'0' * 128 + b']'
+# The loader as limine-install deploys it: an empty slot, after its marker, for the configuration's checksum.
+LOADER = b'MZ limine 12 ++CONFIG_B2SUM_SIGNATURE++' + b'0' * 128 + b']'
 SIGNATURE = b'|signed with '
 MICROSOFT = {
     'KEK': ['Microsoft Corporation KEK CA 2011', 'Microsoft Corporation KEK 2K CA 2023'],
     'DB': ['Microsoft Windows Production PCA 2011', 'Microsoft UEFI CA 2023', 'Microsoft Option ROM UEFI CA 2023'],
 }
 VENDOR = {'PK': ['Vendor Platform Key'], 'KEK': ['Vendor KEK'], 'DB': ['Vendor DB']}
-WRITES = ('create-keys', 'enroll-keys', 'sign', 'limine-mkinitcpio', 'limine-enroll-config')
+WRITES = ('create-keys', 'enroll-keys', 'sign', 'limine-mkinitcpio', 'limine-reset-enroll', 'limine-enroll-config')
 # What this tool must never ask sbctl or the machine for.
 FORBIDDEN = (
     '--firmware-builtin',
@@ -63,7 +64,6 @@ class FakeMachine:
         self.root, self.calls, self.windows = root, [], windows
         self.mounts = {'/': {'fstype': 'btrfs', 'fsroot': '/@'}, '/boot': {'fstype': 'vfat', 'fsroot': '/'}}
         self.version, self.fail_enrol, self.option_rom = 'Limine 12.9.6', False, False
-        self.own = None  # this machine's certificates once sbctl made them
         self.firmware = {'PK': [], 'KEK': [], 'DB': []}
         self.database = []
         self.hook_before_keys = None
@@ -161,15 +161,37 @@ class FakeMachine:
             loader += SIGNATURE + self.own['DB']
         self.host('boot/EFI/limine/limine_x64.efi').write_bytes(loader)
 
+    def reset_enrolment(self):
+        """limine-reset-enroll: the clean loader, without a checksum or a signature."""
+        self.host('boot/EFI/limine/limine_x64.efi').write_bytes(LOADER)
+
+    KEYS = (('PK', 'PK'), ('KEK', 'KEK'), ('DB', 'db'))
+
+    @property
+    def own(self):
+        """This machine's certificates, or None while sbctl has no whole set it can sign with."""
+        found = {}
+        for db, name in self.KEYS:
+            key, pem = (self.host(f'var/lib/sbctl/keys/{name}/{name}.{kind}') for kind in ('key', 'pem'))
+            if not all(path.is_file() and path.stat().st_size for path in (key, pem)):
+                return None
+            found[db] = ssl.PEM_cert_to_DER_cert(pem.read_text())
+        return found
+
     def create_keys(self):
+        """As sbctl 0.18 does: three folders count as a whole set, and with fewer it makes every key anew."""
         self.hook_before_keys = self.host(SCRIPT['KERNEL_HOOK']).is_file()
-        self.own = {db: f'this machine {db}'.encode() for db in ('PK', 'KEK', 'DB')}
-        for db, name in (('PK', 'PK'), ('KEK', 'KEK'), ('DB', 'db')):
-            folder = self.host(f'var/lib/sbctl/keys/{name}')
-            folder.mkdir(parents=True)
-            (folder / f'{name}.pem').write_text(ssl.DER_cert_to_PEM_cert(self.own[db]))
-            (folder / f'{name}.key').write_text('private')
-            (folder / f'{name}.key').chmod(0o400)
+        folders = [self.host(f'var/lib/sbctl/keys/{name}') for _, name in self.KEYS]
+        if all(folder.is_dir() for folder in folders):
+            return
+        self.key_sets = getattr(self, 'key_sets', 0) + 1
+        for (db, name), folder in zip(self.KEYS, folders, strict=True):
+            folder.mkdir(parents=True, exist_ok=True)
+            certificate = ssl.DER_cert_to_PEM_cert(f'this machine {db}, set {self.key_sets}'.encode())
+            for kind, text in (('key', 'private'), ('pem', certificate)):
+                descriptor = os.open(folder / f'{name}.{kind}', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o400)
+                with open(descriptor, 'w') as handle:
+                    handle.write(text)
 
     def enrol(self, arguments):
         if not self.flag('SetupMode'):
@@ -199,7 +221,9 @@ class FakeMachine:
             case ('limine', '--version'):
                 return f'{self.version}\nCopyright (C) 2019-2026 Mintsuki and contributors.\n'
             case ('sbctl', 'status', '--json'):
-                return json.dumps({'installed': self.own is not None, 'setup_mode': self.flag('SetupMode')})
+                return json.dumps(
+                    {'installed': self.host('var/lib/sbctl/keys').is_dir(), 'setup_mode': self.flag('SetupMode')}
+                )
             case ('sbctl', 'create-keys'):
                 self.create_keys()
                 return 'Created Owner UUID\nCreating secure boot keys...✓\n'
@@ -224,6 +248,8 @@ class FakeMachine:
                 self.database.append({'file': source, 'output_file': output})
             case ('limine-mkinitcpio',):
                 self.regenerate()
+            case ('limine-reset-enroll',):
+                self.reset_enrolment()
             case ('limine-enroll-config',):
                 self.enrol_config()
             case _:
@@ -440,14 +466,49 @@ class PrepareTests(SecureBootCase):
         self.machine.calls.clear()
         self.assertTrue(self.quietly('prepare')[0])
         writes = [c[0] for c in self.machine.writes()]
-        self.assertEqual(writes, ['limine-enroll-config', 'limine-mkinitcpio'])
+        self.assertEqual(writes, ['limine-reset-enroll', 'limine-enroll-config'])
         self.assertEqual(self.check()[1], [])
 
     def test_a_failed_rebuild_after_enrolment_warns_against_starting_with_secure_boot(self):
         self.set_up()
         self.machine.host(SCRIPT['KERNEL_HOOK']).unlink()
         self.machine.fail_enrol = True
-        with self.assertRaisesRegex(RuntimeError, 'do not start the machine with Secure Boot on'):
+        with self.assertRaisesRegex(RuntimeError, 'if you must, turn Secure Boot off'):
+            self.quietly('prepare')
+
+    def test_an_incomplete_set_of_keys_moves_aside_for_a_whole_one(self):
+        """sbctl calls three folders a whole set, and with one missing writes over the others."""
+        for problem, spoil in {
+            'an empty certificate': lambda keys: (keys / 'db/db.pem').write_text(''),
+            'an empty private key': lambda keys: (keys / 'PK/PK.key').write_text(''),
+            'a missing folder': lambda keys: shutil.rmtree(keys / 'KEK'),
+        }.items():
+            with self.subTest(problem):
+                self.setUp()
+                self.machine.create_keys()
+                keys = self.machine.host('var/lib/sbctl/keys')
+                for path in keys.glob('*/*'):
+                    path.chmod(0o600)
+                spoil(keys)
+                left = {str(p.relative_to(keys)): p.read_bytes() for p in keys.glob('*/*')}
+                self.assertIn('not a whole set', self.check()[0])
+                self.quietly('prepare')
+                (aside,) = keys.parent.glob('keys-incomplete-*')
+                self.assertEqual({str(p.relative_to(aside)): p.read_bytes() for p in aside.glob('*/*')}, left)
+                self.assertEqual(self.check()[1], [])
+                self.quietly('enroll', True)
+                self.assertEqual(self.machine.firmware['PK'][0][0], self.machine.own['PK'])
+
+    def test_a_missing_fallback_loader_is_a_note(self):
+        self.set_up()
+        self.machine.host('boot/EFI/BOOT/BOOTX64.EFI').unlink(missing_ok=True)
+        tool = self.tool()
+        tool.check()
+        self.assertTrue(any('limine-install --fallback' in note for note in tool.notes), tool.notes)
+
+    def test_a_missing_loader_is_refused_with_the_command_that_brings_it_back(self):
+        self.machine.host('boot/EFI/limine/limine_x64.efi').unlink()
+        with self.assertRaisesRegex(RuntimeError, 'sudo limine-reset-enroll unpacks it'):
             self.quietly('prepare')
 
     def test_the_private_keys_are_never_read(self):

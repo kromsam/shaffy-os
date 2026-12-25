@@ -42,6 +42,7 @@ INSTALLED_CONF = (
     '[Daemon]\nUseSimpledrm=1\n#Theme=fade-in\n'
 )
 KERNELS = ('linux-cachyos', 'linux-cachyos-lts')
+BOOT_HOOKS = ('etc/boot/hooks/pre.d/10-limine-reset-enroll', 'etc/boot/hooks/post.d/90-limine-enroll-config')
 
 
 def png_size(data):
@@ -285,16 +286,17 @@ class ConvergeTests(unittest.TestCase):
         self.assertEqual(tree(self.root), before)
 
     def boot_chain(self, esp='boot', default='ESP_PATH="/boot"\nENABLE_ENROLL_LIMINE_CONFIG=yes\n'):
-        """Limine's settings, its enrolment hook, limine.conf on the EFI system partition and sbctl."""
+        """Limine's settings, its two boot hooks, limine.conf on the EFI system partition and sbctl."""
         for name, text in (
             ('etc/default/limine', default),
-            ('etc/boot/hooks/post.d/90-limine-enroll-config', '#!/bin/sh\n'),
+            *((hook, '#!/bin/sh\n') for hook in BOOT_HOOKS),
             (f'{esp}/limine.conf', 'timeout: 5\n'),
             ('usr/bin/sbctl', ''),
         ):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text)
-        (self.root / 'etc/boot/hooks/post.d/90-limine-enroll-config').chmod(0o755)
+        for hook in BOOT_HOOKS:
+            (self.root / hook).chmod(0o755)
         self.machine.esp = esp
 
     def test_the_loader_must_start_the_rebuilt_images(self):
@@ -331,9 +333,9 @@ class ConvergeTests(unittest.TestCase):
 
     def test_both_scripts_that_rebuild_check_the_loader_alike(self):
         hibernation = runpy.run_path(str(ROOT / 'scripts/configure-hibernation.py'))
-        for name in ('limine_settings', 'limine_mkinitcpio', 'loader_problems', 'sbctl_json'):
+        for name in ('limine_settings', 'missing_boot_hooks', 'limine_mkinitcpio', 'loader_problems', 'sbctl_json'):
             self.assertEqual(inspect.getsource(hibernation[name]), inspect.getsource(SCRIPT[name]), name)
-        for name in ('LOADER', 'LOCK', 'UNBOOTABLE', 'LIMINE_CONFIG'):
+        for name in ('LOADER', 'LOCK', 'UNBOOTABLE', 'BOOT_HOOKS', 'LIMINE_CONFIG'):
             self.assertEqual(hibernation[name], SCRIPT[name], name)
 
     def test_a_check_reports_without_writing(self):
@@ -365,7 +367,8 @@ class ConvergeTests(unittest.TestCase):
             ('usr/bin/plymouth-set-default-theme', 'plymouth-set-default-theme is missing'),
             ('usr/bin/limine-mkinitcpio', 'limine-mkinitcpio is missing'),
             ('splash', 'has no splash'),
-            ('enrolment', 'no hook in /etc/boot/hooks/post.d/ runs limine-enroll-config'),
+            ('pre-hook', 'no hook in /etc/boot/hooks/pre.d/ runs limine-reset-enroll'),
+            ('post-hook', 'no hook in /etc/boot/hooks/post.d/ runs limine-enroll-config'),
         ):
             with self.subTest(missing=missing):
                 machine_root = self.root.with_name(missing.replace('/', '-'))
@@ -373,9 +376,10 @@ class ConvergeTests(unittest.TestCase):
                 self.machine = FakeMachine(machine_root)
                 if missing == 'splash':
                     (machine_root / 'proc/cmdline').write_text('quiet rw\n')
-                elif missing == 'enrolment':
-                    (machine_root / 'etc/default').mkdir(parents=True, exist_ok=True)
-                    (machine_root / 'etc/default/limine').write_text('ENABLE_ENROLL_LIMINE_CONFIG=yes\n')
+                elif missing.endswith('-hook'):
+                    self.root = machine_root
+                    self.boot_chain()
+                    (machine_root / BOOT_HOOKS[missing == 'post-hook']).unlink()
                 else:
                     (machine_root / missing).unlink()
                 self.root, before = machine_root, tree(machine_root)
