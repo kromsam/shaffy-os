@@ -326,10 +326,11 @@ sign-in URLs into either repository or a log.
 
 The role then connects NetworkManager and systemd-resolved through the standard
 stub: it keeps the original `/etc/resolv.conf`, when that is a regular file, as
-`/var/lib/shaffy/tailnet/resolv.conf.before`, links `/etc/resolv.conf` to
-`/run/systemd/resolve/stub-resolv.conf`, reloads DNS without disconnecting Wi-Fi
-and restarts `tailscaled` once so it detects the resolver again. An apply stopped
-before that leaves a record of it in `/var/lib/shaffy/tailnet`, and the next one
+`/var/lib/shaffy/tailnet/resolv.conf.before`, stops `tailscaled`, links
+`/etc/resolv.conf` to `/run/systemd/resolve/stub-resolv.conf`, reloads DNS
+without disconnecting Wi-Fi and starts `tailscaled` again, which then detects the
+resolver. The Tailnet is out of reach for those seconds. An apply stopped before
+that leaves a record of it in `/var/lib/shaffy/tailnet`, and the next one
 does it even when the link is already right. Finally the role accepts the
 Tailnet's DNS settings and subnet routes. No exit node is selected; Internet
 traffic stays direct. See

@@ -37,6 +37,12 @@ from pathlib import Path
 
 rig = Path(os.environ['RIG'])
 units, loaded = rig / 'etc/systemd/system', rig / 'loaded'
+resolver, writes_resolver = rig / 'etc/resolv.conf', rig / 'loaded/tailscale-writes-resolver'
+# Started over a plain resolver file, tailscaled writes that file itself, and at once puts it back
+# over a link that another program makes.
+if writes_resolver.exists() and resolver.is_symlink():
+    resolver.unlink()
+    resolver.write_text('# from tailscaled\n')
 
 
 def load(name, source):
@@ -53,12 +59,19 @@ match [Path(sys.argv[0]).name, *sys.argv[1:]]:
             print('changed')
         name = options.get('name')
         running = loaded / f'running/{name}'
-        if name and (options['state'] == 'restarted' or not running.exists()):
+        if options.get('state') == 'stopped':
+            if running.exists():
+                running.unlink()
+                print('changed')
+            writes_resolver.unlink(missing_ok=True)
+        elif name and (options['state'] == 'restarted' or not running.exists()):
             if not (loaded / 'units' / name).exists():  # systemd reads a unit it does not know yet
                 load(f'units/{name}', units / name)
             load(f'running/{name}', loaded / 'units' / name)
             if name == 'tailscaled.service':
                 load('tailscale-dns', loaded / 'networkmanager-dns')
+                if not resolver.is_symlink():
+                    writes_resolver.touch()
             print('changed')
     case ['nmcli', 'general', 'reload', 'dns-full']:
         load('networkmanager-dns', rig / 'none')
@@ -70,7 +83,7 @@ match [Path(sys.argv[0]).name, *sys.argv[1:]]:
         print(json.dumps({'CorpDNS': done, 'RouteAll': done}))
     case ['tailscale', 'set', '--accept-dns=true', '--accept-routes=true']:
         load('routes', rig / 'none')
-    case ['tailscale', 'set', _]:
+    case ['tailscale', 'set' | 'wait', _]:
         pass
     case ['systemd-hwdb', 'update']:
         load('hwdb.bin', rig / 'HWDB')
@@ -269,8 +282,12 @@ class OwedReloadTests(unittest.TestCase):
             {'settings': {'tailnet': {}}},
             before,
             lambda rig: (
-                (self.loaded(rig, 'tailscale-dns'), self.loaded(rig, 'running/' + Path(RULE).name)),
-                (os.path.realpath(STUB), rule),
+                (
+                    os.path.realpath(rig / 'etc/resolv.conf'),
+                    self.loaded(rig, 'tailscale-dns'),
+                    self.loaded(rig, 'running/' + Path(RULE).name),
+                ),
+                (os.path.realpath(STUB), os.path.realpath(STUB), rule),
             ),
         )
 
