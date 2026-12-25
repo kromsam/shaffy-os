@@ -20,7 +20,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shaffy import bootstrap
+from support import host_test
 
 STUB = '/run/systemd/resolve/stub-resolv.conf'
 MAP = 'evdev:input:b0003v1234p5678*\n KEYBOARD_KEY_70039=esc\n'
@@ -110,6 +112,7 @@ def production_tasks(role, name='main.yml'):
             yield task  # the preflight's requirements are tested elsewhere
 
 
+@host_test("a minute of Ansible; CI's system job runs these, tests/container/system.sh", tools=('mise',))
 @unittest.skipUnless(_controller_ready(), 'the mise controller is not installed')
 class OwedReloadTests(unittest.TestCase):
     def setUp(self):
