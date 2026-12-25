@@ -3,7 +3,9 @@
 Every repository is a new one in a temporary folder, named explicitly in the settings.
 """
 
+import base64
 from datetime import UTC, datetime, timedelta
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -34,6 +36,41 @@ SETTINGS = {
     'repository_id': None,
     'retention': {'daily': 14, 'weekly': 8, 'monthly': 12},
 }
+
+
+def openssl(*arguments, data):
+    return subprocess.run(['/usr/bin/openssl', *arguments], input=data, capture_output=True, check=True).stdout
+
+
+def derive(password, key):
+    """The keys restic derives from the password for a key file: AES-256, and Poly1305's K and R."""
+    derived = hashlib.scrypt(
+        password, salt=base64.b64decode(key['salt']), n=key['N'], r=key['r'], p=key['p'], maxmem=2**28, dklen=64
+    )
+    return derived[:32].hex(), derived[32:48].hex(), derived[48:].hex()
+
+
+def make_the_password_cheap(repository, password):
+    """Lower the cost of deriving the repository's key: half a second in every restic command, which
+    was most of the time these tests took. The master key and everything under it stay the same.
+
+    restic's design document describes the format: the key file holds the master key, encrypted with
+    AES-256-CTR and signed with Poly1305-AES, as nonce, text and signature.
+    """
+    [path] = (repository / 'keys').iterdir()
+    key = json.loads(path.read_text())
+    sealed = base64.b64decode(key['data'])
+    nonce, text = sealed[:16], sealed[16:-16]
+    counter = ('enc', '-aes-256-ctr', '-iv', nonce.hex(), '-K')
+    master = openssl(*counter, derive(password, key)[0], data=text)
+    cheap = key | {'N': 2, 'p': 1}
+    aes, mac_k, mac_r = derive(password, cheap)
+    text = openssl(*counter, aes, data=master)
+    pad = openssl('enc', '-aes-128-ecb', '-nopad', '-K', mac_k, data=nonce).hex()
+    signature = openssl('mac', '-binary', '-macopt', f'hexkey:{mac_r}{pad}', 'Poly1305', data=text)
+    content = json.dumps(cheap | {'data': base64.b64encode(nonce + text + signature).decode()})
+    path.unlink()
+    (path.parent / hashlib.sha256(content.encode()).hexdigest()).write_text(content)
 
 
 class BackupScope(unittest.TestCase):
@@ -180,6 +217,7 @@ class RealRepositoryTests(unittest.TestCase):
         self.settings = {**SETTINGS, 'home': str(self.home), 'repository': str(root / 'repository')}
         self.backup = self.client()
         self.backup.run('init', stdout=subprocess.DEVNULL)
+        make_the_password_cheap(root / 'repository', b'fixture')
 
     def client(self, **changes):
         return module.Backup(self.home, {**self.settings, **changes})
