@@ -7,6 +7,7 @@ and collections. Controller tests use synthetic settings and temporary files;
 they do not require this machine's configuration.
 """
 
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
@@ -43,6 +45,25 @@ def serial(test):
     measurements that a busy machine would skew."""
     test.shaffy_serial = True
     return test
+
+
+@contextmanager
+def disk_order():
+    """What a power cut could undo, in the order it is made safe: ('sync', the text or the folder that was
+    synchronized) and ('rename', the name a file got)."""
+    order, fsync, replace = [], os.fsync, os.replace
+
+    def record_sync(descriptor):
+        path = Path(os.readlink(f'/proc/self/fd/{descriptor}'))
+        order.append(('sync', path if path.is_dir() else path.read_text()))
+        fsync(descriptor)
+
+    def record_rename(source, target):
+        order.append(('rename', Path(target).name))
+        replace(source, target)
+
+    with mock.patch('os.fsync', record_sync), mock.patch('os.replace', record_rename):
+        yield order
 
 
 def host_test(reason, *, tools=(), paths=(), reflink=False):

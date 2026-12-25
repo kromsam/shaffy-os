@@ -8,10 +8,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
-from shaffy.records import LockedError, RecordError, Records, new_record
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shaffy.records import LockedError, RecordError, Records, new_record, read_root_record, root_events, root_state
+from support import disk_order
 
 BINDING = {'mode': 'supplement', 'path': '/somewhere', 'supplement_id': 'demo'}
 
@@ -26,7 +29,27 @@ class RecordsTests(unittest.TestCase):
     def test_write_is_private_and_leaves_no_temporary_files(self):
         self.records.write(new_record(BINDING, ROOT))
         self.assertEqual(self.records.read()['binding'], BINDING)
-        self.assertEqual(oct(self.records.binding.stat().st_mode & 0o777), '0o600')
+        self.records.append('op-1', 'attach')
+        with self.records.lock():
+            pass
+        modes = {path.name: oct(path.stat().st_mode & 0o777) for path in (self.dir, *self.dir.iterdir())}
+        self.assertEqual(modes, {'shaffy': '0o700', 'binding.json': '0o600', 'journal.jsonl': '0o600', 'lock': '0o600'})
+
+    def test_a_record_is_on_the_disk_before_it_gets_its_name(self):
+        with disk_order() as order:
+            self.records.write(new_record(BINDING, ROOT))
+        self.assertEqual(
+            order, [('sync', self.records.binding.read_text()), ('rename', 'binding.json'), ('sync', self.dir)]
+        )
+        with disk_order() as order:
+            self.records.append('op-1', 'attach')
+        self.assertEqual(order, [('sync', self.records.journal.read_text())])
+
+    def test_a_write_that_fails_keeps_the_old_record_and_says_so(self):
+        self.records.write(new_record(BINDING, ROOT))
+        with mock.patch('os.replace', side_effect=OSError('No space left on device')), self.assertRaises(OSError):
+            self.records.write(new_record({**BINDING, 'path': '/elsewhere'}, ROOT))
+        self.assertEqual(self.records.read()['binding'], BINDING)
         self.assertEqual(list(self.dir.glob('.binding-*')), [])
 
     def test_unknown_record_version_is_refused(self):
@@ -38,6 +61,7 @@ class RecordsTests(unittest.TestCase):
             self.records.read()
 
     def test_journal_appends_in_order(self):
+        self.assertEqual(self.records.events(), [])
         self.records.append('op-1', 'attach')
         self.records.append('op-2', 'rebind', to='x')
         self.assertEqual([e['event'] for e in self.records.events()], ['attach', 'rebind'])
@@ -51,6 +75,14 @@ class RecordsTests(unittest.TestCase):
         self.assertEqual([e['event'] for e in self.records.events()], ['begin', 'attach'])
         self.assertEqual(len(self.records.torn), 1)
         self.assertIn('op-1', self.records.torn[0])
+
+    def test_a_line_that_is_no_event_hides_none_of_the_others(self):
+        self.records.append('op-1', 'begin')
+        with open(self.records.journal, 'a') as stream:
+            stream.write('\n{"op": "op-1"}\n{"event": "begin"}\n[]\n')
+        self.records.append('op-1', 'complete')
+        self.assertEqual([e['event'] for e in self.records.events()], ['begin', 'complete'])
+        self.assertEqual(self.records.torn, ['{"op": "op-1"}', '{"event": "begin"}', '[]'])
 
     def test_second_holder_of_the_lock_fails_at_once(self):
         with (
@@ -68,11 +100,33 @@ class RecordsTests(unittest.TestCase):
         with self.assertRaisesRegex(RecordError, 'bound for someone'):
             self.records.check_target(record)
 
+    def test_the_root_records_are_the_real_ones_except_in_a_test(self):
+        environment = {'XDG_STATE_HOME': self.temporary.name}
+        with mock.patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(root_state(), Path('/var/lib/shaffy'))
+            os.environ['SHAFFY_TEST_ROOT_STATE'] = '/elsewhere'
+            self.assertEqual(root_state(), Path('/var/lib/shaffy'))  # only with the test adapter
+            os.environ['SHAFFY_TEST_PREREQUISITES'] = 'fake'
+            self.assertEqual(root_state(), Path('/elsewhere'))
+            del os.environ['SHAFFY_TEST_ROOT_STATE']
+            self.assertEqual(root_state(), self.dir / 'fake-root')
+
+    def test_the_root_records_are_read_past_a_torn_line_and_refused_without_the_operation(self):
+        root = Path(self.temporary.name) / 'root'
+        adapter = {'SHAFFY_TEST_PREREQUISITES': 'fake', 'SHAFFY_TEST_ROOT_STATE': str(root)}
+        with mock.patch.dict(os.environ, adapter):
+            self.assertEqual((read_root_record(4242), root_events(4242)), (None, []))
+            (root / 'targets').mkdir(parents=True)
+            first, second = {'op': 'op-1', 'event': 'begin'}, {'op': 'op-2', 'event': 'begin'}
+            (root / 'targets/4242.journal.jsonl').write_text(f'{json.dumps(first)}\n{{"op"\n[]\n{json.dumps(second)}\n')
+            self.assertEqual(root_events(4242), [first, second])
+            self.assertEqual(root_events(4242, 'op-2'), [second])
+            record = {**new_record(BINDING, ROOT), 'pending': {'scope': 'system'}}
+            (root / 'targets/4242.json').write_text(json.dumps(record))
+            with self.assertRaisesRegex(RecordError, 'it has no pending.op'):
+                read_root_record(4242)
+
     def test_an_unreadable_root_state_names_the_fix(self):
-        from unittest import mock
-
-        from shaffy.records import read_root_record
-
         with (
             tempfile.TemporaryDirectory() as root,
             mock.patch.dict(os.environ, {'SHAFFY_TEST_PREREQUISITES': 'fake', 'SHAFFY_TEST_ROOT_STATE': root}),
