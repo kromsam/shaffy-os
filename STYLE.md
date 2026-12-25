@@ -90,10 +90,11 @@ one machine, and are left out deliberately:
   `.chezmoidata.yaml`. Ansible's files are `.yml`.
 - The roles have no README each: `meta/argument_specs.yml` states the purpose
   and inputs, and the documents in `docs/` the behaviour.
-- No Molecule: `tests/test_system_container.py` applies the package roles to a
-  disposable CachyOS container, and the VM kit in `tests/vm` applies the whole
-  system to an installed CachyOS; both check that a second apply changes
-  nothing.
+- No Molecule: `tests/test_system_container.py` interrupts and recovers applies
+  in a disposable CachyOS container, `tests/test_roles_container.py` applies
+  every role in one that systemd runs, and the VM kit in `tests/vm` applies the
+  whole system to an installed CachyOS; the last two check that a second apply
+  changes nothing.
 - `community.general.pacman`, not the generic `package` module: Shaffy OS runs
   on CachyOS alone.
 - Commit messages are a plain sentence in the imperative, not Conventional

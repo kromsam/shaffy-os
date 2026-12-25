@@ -1,13 +1,18 @@
 ---
 # Runs the linters, the fresh-clone-safe tests, a secret scan of the history and the
-# REUSE licence check, plus the system operation tests in a disposable container. CI
-# never sees a private supplement.
+# REUSE licence check, plus the system operation tests and every system role in disposable
+# containers. CI never sees a private supplement.
 name: selftest
 on:
   # A release tag names a commit that dev and main have already tested.
   push:
     branches: [main, dev]
   pull_request:
+  # Upstream moves without a push: this image, its packages and mise's tools. GitHub runs a
+  # schedule from the default branch alone, so this tests the last release.
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -89,3 +94,10 @@ jobs:
         env:
           SHAFFY_CONTAINER_TESTS: "1"
         run: python3 -m unittest discover -s tests -p test_system_container.py -v
+      - name: Apply every system role twice in a CachyOS container that systemd runs
+        if: ${{ !cancelled() }}
+        env:
+          SHAFFY_CONTAINER_TESTS: "1"
+          # The weekly run installs every public package and builds the real AUR recipes.
+          SHAFFY_CONTAINER_PACKAGES: ${{ github.event_name == 'schedule' && 'all' || 'small' }}
+        run: python3 -m unittest discover -s tests -p test_roles_container.py -v
