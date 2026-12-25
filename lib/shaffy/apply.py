@@ -318,10 +318,14 @@ class HomeApply:
             'passes': [chezmoi.name for chezmoi in self.passes],
         }
 
-    def _withdraw(self, record, problems, **details):
-        """End an operation that has written nothing: nobody has to resume or abandon it."""
+    def _withdraw(self, record, problems, owned=None, **details):
+        """End an operation that has written nothing: nobody has to resume or abandon it. OWNED is the ledger
+        from before it announced its transitions, which never began."""
         op = record['pending']['op']
         self.records.append(op, 'phase-not-started', problems=problems, **details)
+        if owned is not None:
+            self.ledger.write(owned)
+            self.records.append(op, 'ledger-intent-withdrawn')
         record['pending'] = None
         self.records.write(record)
         shutil.rmtree(Path(self.state) / 'runs' / op, ignore_errors=True)
@@ -574,11 +578,7 @@ class HomeApply:
                     f'another chezmoi command is running; this resume of operation {op} '
                     'changed nothing. Run ./bin/shaffy apply --resume when it has finished.'
                 )
-            if before is not None:
-                # Nothing was written, so the transitions this operation announced never began.
-                self.ledger.write(before)
-                self.records.append(op, 'ledger-intent-withdrawn')
-            self._withdraw(record, ['another chezmoi command is running'], pre_snapshot=pre)
+            self._withdraw(record, ['another chezmoi command is running'], before, pre_snapshot=pre)
             raise ApplyError(
                 'another chezmoi command is running; nothing was changed. '
                 'Run ./bin/shaffy apply again when it has finished.'
