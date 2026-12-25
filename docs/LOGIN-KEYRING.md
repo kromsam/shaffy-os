@@ -44,7 +44,9 @@ the session.
 
 Without `login.autologin: true` the role removes the automatic-login file, the
 SDDM override and the `pam_systemd_loadkey.so` line when they are present, and
-reloads systemd's configuration after removing a file.
+reloads systemd's configuration after removing the override. An apply stopped
+before the reload leaves a record of it under `/var/lib/shaffy/`, and the next one
+reloads even when the files are already right.
 
 GNOME Keyring's PAM module unlocks only the collection whose file is
 `login.keyring` (GNOME Keyring 50 derives the identifier from the basename). On a

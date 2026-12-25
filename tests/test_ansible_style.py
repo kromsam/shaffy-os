@@ -1,6 +1,6 @@
 """The Red Hat CoP Ansible practices that ansible-lint does not check (STYLE.md): values looked
 up with brackets, internal variables named `__<role>_`, a bare variable in a condition cast with
-`| bool`, and task files named in snake_case."""
+`| bool`, task files named in snake_case, and no reload that only a change of this run brings about."""
 
 from pathlib import Path
 import re
@@ -128,6 +128,22 @@ class AnsibleStyleTests(unittest.TestCase):
                     output = ENV.parse('{{ ' + value + ' }}').body[0].nodes[0]
                     with self.subTest(path=path, condition=value):
                         self.assertNotIsInstance(output, jinja2.nodes.And, 'write the parts as a list')
+
+    def test_no_reload_hangs_on_a_change_of_this_run(self):
+        # A resumed apply finds the file already changed, and would skip the reload it still owes.
+        advice = 'record the owed reload before the change instead (STYLE.md, roles/power/tasks/configure.yml)'
+        for path in playbooks():
+            if path.endswith('.j2'):
+                continue
+            text = (ROOT / path).read_text()
+            data = yaml.safe_load(text)
+            for task in self.tasks(data if isinstance(data, list) else []):
+                with self.subTest(path=path, task=task.get('name')):
+                    self.assertNotIn('notify', task, advice)
+            for key, value in scalars(yaml.compose(text)):
+                if key != 'changed_when':
+                    with self.subTest(path=path, value=value):
+                        self.assertNotRegex(value, r"\['changed'\]|\bis\s+(not\s+)?changed\b", advice)
 
     def test_task_files_are_named_in_snake_case(self):
         for path in playbooks():

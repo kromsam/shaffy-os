@@ -1,0 +1,12 @@
+---
+# A resumed apply must load the change even if its files are already correct, so main.yml records
+# the reload before it changes them.
+- name: reload | Load the next-boot configuration without restarting the desktop
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: __login_reload | bool
+
+- name: reload | Clear the completed reload
+  ansible.builtin.file:
+    path: /var/lib/shaffy/login-reload-pending
+    state: absent

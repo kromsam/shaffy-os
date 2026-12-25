@@ -2,6 +2,16 @@
 - name: Check every login and keyring prerequisite before writing
   ansible.builtin.import_tasks: preflight.yml
 
+# The system operation has created the root-owned state directory.
+- name: Record a required reload before changing the service override
+  ansible.builtin.copy:
+    dest: /var/lib/shaffy/login-reload-pending
+    content: "Managed by Shaffy OS (the login role); remove only after systemctl daemon-reload.\n"
+    owner: root
+    group: root
+    mode: "0644"
+  when: __login_reload | bool
+
 - name: Remove automatic login and its keyring handoff when they are not requested
   ansible.builtin.file:
     path: "{{ item }}"
@@ -9,7 +19,6 @@
   loop:
     - /etc/sddm.conf.d/90-shaffy-autologin.conf
     - /etc/systemd/system/sddm.service.d/20-shaffy-keyring.conf
-  register: __login_removed
   when: not __login_autologin | bool
 
 # lineinfile, not community.general.pamd: pamd rewrites the spacing of every rule in the
@@ -22,11 +31,8 @@
   when: not __login_autologin | bool
 
 - name: Load the configuration without automatic login
-  ansible.builtin.systemd_service:
-    daemon_reload: true
-  when:
-    - not __login_autologin | bool
-    - __login_removed['changed']
+  ansible.builtin.import_tasks: reload.yml
+  when: not __login_autologin | bool
 
 - name: Stop here unless automatic login is requested
   ansible.builtin.meta: end_role
@@ -50,3 +56,6 @@
 
 - name: Unlock the encrypted login keyring using the disk-unlock password
   ansible.builtin.import_tasks: keyring.yml
+
+- name: Load the configuration with automatic login
+  ansible.builtin.import_tasks: reload.yml

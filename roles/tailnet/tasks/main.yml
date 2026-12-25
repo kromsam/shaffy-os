@@ -65,27 +65,44 @@
     state: started
     enabled: true
 
+- name: Check for a DNS reload that an interrupted apply still owes
+  ansible.builtin.stat:
+    path: /var/lib/shaffy/tailnet/dns-reload-pending
+  register: __tailnet_dns_pending
+
+# Written before the link: a resumed apply must reload even if the link is already correct.
+- name: Record a required DNS reload before changing the resolver
+  ansible.builtin.copy:
+    dest: /var/lib/shaffy/tailnet/dns-reload-pending
+    content: "Managed by Shaffy OS (the tailnet role); remove only after the DNS reload and tailscaled's restart.\n"
+    owner: root
+    group: root
+    mode: "0644"
+  when: __tailnet_dns_reload | bool
+
 - name: Connect NetworkManager and systemd-resolved through the standard stub link
   ansible.builtin.file:
-    src: /run/systemd/resolve/stub-resolv.conf
+    src: "{{ __tailnet_stub }}"
     dest: /etc/resolv.conf
     state: link
     force: true
-  register: __tailnet_dns_link
 
-# These two now rather than in handlers: an apply stopped before the handlers would leave the
-# change unloaded.
 - name: Reload DNS integration without disconnecting Wi-Fi
   ansible.builtin.command:
     argv: ["nmcli", "general", "reload", "dns-full"]
-  when: __tailnet_dns_link['changed']  # noqa: no-handler
+  when: __tailnet_dns_reload | bool
   changed_when: true
 
 - name: Refresh the Tailscale resolver detection after correcting the integration
   ansible.builtin.systemd_service:
     name: tailscaled.service
     state: restarted
-  when: __tailnet_dns_link['changed']  # noqa: no-handler
+  when: __tailnet_dns_reload | bool
+
+- name: Clear the completed DNS reload
+  ansible.builtin.file:
+    path: /var/lib/shaffy/tailnet/dns-reload-pending
+    state: absent
 
 - name: Read only the required client preferences privately
   ansible.builtin.command:
@@ -94,6 +111,26 @@
   no_log: true
   changed_when: false
   check_mode: false
+
+- name: Read the installed unit for directly connected networks
+  ansible.builtin.stat:
+    path: /etc/systemd/system/shaffy-tailnet-local-networks.service
+    checksum_algorithm: sha256
+  register: __tailnet_rule_installed
+
+- name: Check for a restart of it that an interrupted apply still owes
+  ansible.builtin.stat:
+    path: /var/lib/shaffy/tailnet/rule-restart-pending
+  register: __tailnet_rule_pending
+
+- name: Record a required restart before changing the unit
+  ansible.builtin.copy:
+    dest: /var/lib/shaffy/tailnet/rule-restart-pending
+    content: "Managed by Shaffy OS (the tailnet role); remove only after shaffy-tailnet-local-networks restarts.\n"
+    owner: root
+    group: root
+    mode: "0644"
+  when: __tailnet_rule_restart | bool
 
 # Before routes are accepted, so a subnet route for the network this machine is on never
 # takes that network's traffic through the Tailnet.
@@ -104,14 +141,18 @@
     owner: root
     group: root
     mode: "0644"
-  register: __tailnet_local_networks
 
 - name: Keep directly connected networks direct, now and at every boot
   ansible.builtin.systemd_service:
     name: shaffy-tailnet-local-networks.service
     enabled: true
-    state: "{{ 'restarted' if __tailnet_local_networks['changed'] else 'started' }}"
-    daemon_reload: "{{ __tailnet_local_networks['changed'] }}"
+    state: "{{ __tailnet_rule_restart | bool | ternary('restarted', 'started') }}"
+    daemon_reload: "{{ __tailnet_rule_restart | bool }}"
+
+- name: Clear the completed restart
+  ansible.builtin.file:
+    path: /var/lib/shaffy/tailnet/rule-restart-pending
+    state: absent
 
 - name: Restore accepted subnet routes and private-network name resolution
   ansible.builtin.command:
