@@ -205,13 +205,14 @@ def plan(integrations, ledger, home, op):
     return problems, transitions, deferred
 
 
-def units_to_start(ledger, settled):
-    """The units behind the wants links of integrations that just became managed."""
+def units_to_start(ledger, op):
+    """The units behind the wants links of integrations that became managed in operation `op`,
+    also when it settled them before it stopped and was resumed."""
     return [
         record['unit']
-        for name, to in settled
-        if to == 'managed'
-        for record in ledger['integrations'][name]['activation']
+        for entry in ledger['integrations'].values()
+        if entry['state'] == 'managed' and entry['changed_by'] == op
+        for record in entry['activation']
         if record['kind'] == 'wants-link'
     ]
 

@@ -323,8 +323,9 @@ they are given, as STYLE.md asks.
    will change and every directory it will delete, except Shaffy OS's own state
    directory, plus the links and autostart entries a disabled integration will
    lose. Journal `phase-start` with the snapshot number, the copies' path, the
-   number of changing targets and `passes`, the passes in order
-   (`["shaffy", "dotfiles"]`, or `["shaffy"]` without dotfiles).
+   number of changing targets, whether they include user unit files (`units`)
+   and `passes`, the passes in order (`["shaffy", "dotfiles"]`, or `["shaffy"]`
+   without dotfiles).
 6. When integrations change state, write their intent to the ledger and journal
    `ledger-intent`. Then run `chezmoi apply --force` under the marker, and then
    the dotfiles' pass.
@@ -338,12 +339,15 @@ they are given, as STYLE.md asks.
 10. Recompute the source manifest. If the checkout changed while the phase
     wrote, journal `source-changed` and leave the operation unfinished;
     `--resume` completes it with the checkout as it is then.
-11. Journal `phase-done`, set `last_completed_op`, clear `pending` and prune old
-    runs.
-12. Report the snapshot pair, the copies and how many of the changed targets
-    were the dotfiles'. Then, without failing the apply,
-    start the units of newly managed integrations when a user session bus is
-    available (otherwise they start at the next login), and, in a running Niri
+11. When user unit files changed, in this operation or in a stopped one whose
+    reload never ran, reload the user manager and start the units of newly
+    managed integrations if a user session bus is available (otherwise they
+    start at the next login). This never fails the apply.
+12. Journal `phase-done`, set `last_completed_op`, clear `pending` and prune old
+    runs. `phase-done` follows the reload, so that a resume, or the next apply
+    after an abandon, still does a reload that was cut off.
+13. Report the snapshot pair, the copies and how many of the changed targets
+    were the dotfiles'. Then, without failing the apply, in a running Niri
     session, have Noctalia reload its configuration and templates and check
     Niri's configuration again.
 

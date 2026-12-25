@@ -304,6 +304,34 @@ class WayOutTests(RecoveryTests):
         self.shaffy('apply', '--resume')
         way_out(self.machine, 'ada')
 
+    def test_a_resume_reloads_and_starts_the_units_that_the_stopped_apply_wrote(self):
+        self.attach()
+        self.machine.set('ada', integration='managed')
+        held = self.machine.save()
+        stop, resumed = 0, 0
+        while True:
+            stop += 1
+            self.machine.restore(held)
+            if self.machine.do('ada', 'apply', stop=stop).code is not None:
+                break
+            if self.machine.pending('ada')[0] is None:
+                continue
+            with self.subTest(stop=stop):
+                self.machine.do('ada', 'apply', '--resume')
+                if self.machine.record('ada')['last_completed_op']:  # not after a line the stop cut in half
+                    resumed += 1
+                    self.assertEqual(self.machine.manager('ada')['started'], ['demo.service'])
+        self.assertGreater(resumed, 10)
+
+    def test_the_apply_after_an_abandoned_one_reloads_the_units_that_one_wrote(self):
+        self.attach()
+        self.machine.set('ada', integration='managed')
+        self.stop_at(lambda: self.machine.units('ada'), 'apply')
+        self.shaffy('apply', '--abandon')
+        self.shaffy('integration', 'demo', 'adopt')
+        self.assertIn('user unit files changed', self.shaffy('apply'))
+        self.assertNotIn('user unit files changed', self.shaffy('apply'))
+
     def test_another_users_unfinished_operation_names_that_user(self):
         for user in ('ada', 'bob'):
             self.applied(user)
