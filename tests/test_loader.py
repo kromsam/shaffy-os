@@ -567,6 +567,18 @@ class PackageTests(LoaderCase):
             ('packages:\n  omit: [mise]\n  remove: [mise]\n', 'packages.remove: mise is needed by Shaffy OS itself'),
             ('packages:\n  remove: [sudo]\n', 'packages.remove: sudo is needed by Shaffy OS itself'),
             ('packages:\n  remove: [linux-cachyos]\n', 'packages.remove: linux-cachyos is needed by Shaffy OS itself'),
+            *(
+                (f'packages:\n  remove: [{name}]\n', f'packages.remove: {name} is needed by Shaffy OS itself')
+                for name in (
+                    'limine-mkinitcpio-hook',
+                    'networkmanager',
+                    'linux-firmware',
+                    'linux-cachyos-lts',
+                    'amd-ucode',
+                    'intel-ucode',
+                    'cachyos-keyring',
+                )
+            ),
             ('packages:\n  extra: [Htop]\n', 'packages.extra'),
             ('packages:\n  extra: [htop, htop]\n', 'packages.extra'),
             ('packages: {}\n', 'packages'),

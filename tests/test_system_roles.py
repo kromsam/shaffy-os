@@ -142,9 +142,40 @@ class PackagesEvaluationTests(unittest.TestCase):
     check once read the output of a skipped lookup, and the first system apply of a VM failed."""
 
     def test_empty_package_settings_apply_cleanly(self):
+        result = self.play([])
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:])
+        self.assertIn('failed=0', result.stdout)
+
+    def test_a_package_this_machine_starts_with_is_not_removed(self):
+        result = self.play(['htop', 'linux-firmware-other', 'linux-zen'])
+        self.assertNotEqual(result.returncode, 0, result.stdout[-2000:])
+        said = ' '.join(result.stdout.split())
+        self.assertIn('packages.remove names linux-firmware-other, linux-zen, which this machine starts with', said)
+        self.assertNotIn('Remove retired packages', result.stdout)
+
+    def test_a_failed_lookup_of_what_the_machine_starts_with_stops_the_play(self):
+        result = self.play(['htop'], owners=[])
+        self.assertNotEqual(result.returncode, 0, result.stdout[-2000:])
+        self.assertNotIn('Remove retired packages', result.stdout)
+
+    def test_any_other_package_reaches_the_removal(self):
+        result = self.play(['htop'])
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:])
+        self.assertIn('Remove retired packages', result.stdout)
+
+    def play(self, remove, owners=('linux-cachyos', 'linux-firmware-other', 'linux-zen')):
+        """Check mode with a pacman that knows no group and no package, and `owners` as what the machine
+        starts with. The lookup exits 1, as it does when one of the paths does not exist."""
         with tempfile.TemporaryDirectory() as directory:
+            pacman = Path(directory) / 'bin/pacman'
+            pacman.parent.mkdir()
+            listed = ' '.join(owners)
+            pacman.write_text(
+                f'#!/bin/sh\n[ "$1" = -Qqo ] || exit 0\n[ -z "{listed}" ] || printf "%s\\n" {listed}\nexit 1\n'
+            )
+            pacman.chmod(0o755)
             settings = Path(directory) / 'settings.json'
-            settings.write_text(json.dumps({'shaffy': {'packages': {'extra': [], 'remove': [], 'omit': []}}}))
+            settings.write_text(json.dumps({'shaffy': {'packages': {'extra': [], 'remove': remove, 'omit': []}}}))
             play = Path(directory) / 'play.yml'
             play.write_text(
                 '- hosts: localhost\n  connection: local\n  gather_facts: false\n  roles:\n    - packages\n'
@@ -160,11 +191,8 @@ class PackagesEvaluationTests(unittest.TestCase):
                 f'shaffy_settings_file={settings}',
             )
             env['ANSIBLE_ROLES_PATH'] = str(ROOT / 'roles')
-            result = subprocess.run(
-                command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=300, check=False
-            )
-        self.assertEqual(result.returncode, 0, result.stdout[-2000:])
-        self.assertIn('failed=0', result.stdout)
+            env['PATH'] = f'{pacman.parent}:{env["PATH"]}'
+            return subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=300, check=False)
 
 
 def _artifacts_on_btrfs():

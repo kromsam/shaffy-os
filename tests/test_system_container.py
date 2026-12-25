@@ -112,6 +112,9 @@ class SystemContainerTests(unittest.TestCase):
         self.assertEqual(self.results['group-refusal'], 'named')
         self.assertIn('code=0', self.results['after-abandon'])
 
+    def test_a_package_the_machine_starts_with_stays_installed(self):
+        self.assertEqual(self.results['boot-refusal'], 'kept')
+
     def test_a_root_operation_left_by_a_rollback_is_abandoned_explicitly(self):
         rollback = self.results['rollback']
         for step in ('refused=1', 'abandon=0', 'apply=0'):
