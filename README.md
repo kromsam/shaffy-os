@@ -92,7 +92,9 @@ mise exec ansible-core -- ansible-galaxy collection install -r requirements.yml 
 makes the playbooks read only `./collections`, which Git ignores. If mise
 reports that it does not trust `mise.toml`, review it and run `mise trust`.
 `pacman -S` refreshes nothing; a full `sudo pacman -Syu` stays a separate,
-deliberate step.
+deliberate step. Take it first, and restart, when CachyOS was installed some
+time ago: the mirrors then no longer hold the versions pacman asks for, and it
+stops with a 404 error.
 
 Run `./bin/shaffy check` to see what is still missing. Before a supplement is
 attached, it checks the public defaults.
@@ -148,7 +150,6 @@ localsend:                 # devices on this network can send files with LocalSe
   interface: wlan0
   subnet: 192.0.2.0/24
 integrations:
-  ssh: managed
   syncthing: managed
 ```
 
@@ -168,7 +169,7 @@ integrations:
 
 | Integration | What it does |
 | --- | --- |
-| `ssh` | Writes `~/.ssh/config`, which uses `~/.ssh/id_ed25519` and adds keys to the agent, and starts the SSH agent socket. |
+| `ssh` | Writes `~/.ssh/config`, starts Proton Pass at login and makes its desktop app the SSH agent. Needs a paid Proton Pass plan and a key in its vault: prepare both first ([SSH with Proton Pass](docs/SSH.md)). |
 | `syncthing` | Starts Syncthing's user service. Pairing devices and sharing folders stay in Syncthing. |
 | `nextcloud` | Starts the Nextcloud client at login. The account and folders stay in the client. |
 | `zettlr` | Makes Zettlr use the packaged Pandoc and, with `zotero` managed, cite from Better BibTeX's export. |
@@ -215,7 +216,8 @@ Check the supplement, then bind this installation to it:
 
 `attach` validates the settings, records the binding and applies nothing.
 Later commands use the bound supplement without naming it. Commit the
-supplement once it checks.
+supplement after the first home apply, which gives Git your `identity`: before
+it, a fresh installation's Git does not know who you are and refuses to commit.
 
 To try the public defaults alone first, bind to no supplement instead:
 
