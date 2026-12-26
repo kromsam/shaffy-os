@@ -191,7 +191,7 @@ is already bound, and one that has a root record, which it recognises only with
 `supplement rebind` changes the binding.
 
 `rebind --path` refuses a different `supplement_id` unless `--new-id` is given.
-When the system is bound it first moves the root record's binding through
+When there is a root record it first moves that record's binding through
 `records.yml` in the same operation, so sudo asks for the password. `rebind`
 refuses while an operation is unfinished. Neither `attach` nor `rebind` applies
 anything or changes the ownership ledger. Both, except when adopting a root
@@ -230,9 +230,11 @@ user record does not know, for example after the home was reinstalled, is
 refused until `supplement attach --adopt-system-record` recognises it
 ([binding](SUPPLEMENT.md#binding)).
 
-Adopting requires equal `target.uid`, `target.home`, `binding.mode` and
-`supplement_id`, moves the root binding when only the path differs, sets
-`system.bound`, and refuses while root holds an operation. It applies nothing.
+Adopting requires equal `target.uid` and `target.home`, moves the root binding
+when the supplement's path differs, sets `system.bound`, and refuses while root
+holds an operation. A root record of another `supplement_id`, or of `--none`,
+also needs `--new-id`, for a home restored to before the supplement changed. It
+applies nothing.
 
 ## Capture
 
@@ -537,7 +539,8 @@ terminal, and every task that needs root becomes root through sudo:
    scripts the `power` and `boot_splash` roles run as root, into the
    root-owned `/var/lib/shaffy/ops/<op>/` (0700), and runs those copies with
    `/usr/bin/python3 -I`. Holding the root lock, under umask 077, the root step:
-   - refuses while any target's root record holds another operation;
+   - refuses while any target's root record holds another operation, unless
+     that target's account no longer exists;
    - checks the root record's target against the operation's;
    - copies the capture into `ops/<op>/capture/`, regular files and directories
      only and never following a link, then verifies the manifest against the
@@ -638,9 +641,20 @@ command for each situation:
 | System operation that root never took | Root wrote nothing. | `apply --resume` clears the user side. |
 | System operation that root holds | The system may be partly changed; the pre snapshots are in the root journal. | `apply --resume` reruns the play from the retained capture with the tags it began with; root verifies its copy again and takes new pre snapshots. `apply --abandon` clears root `pending` through `records.yml`, journals the pre snapshots to review and deletes nothing. |
 | Root finished, user side unfinished | Only the wrapper's last step is missing. | `apply --resume` or `--abandon` completes it. |
-| The root journal shows the operation started, but the root record no longer holds it | `/` was probably rolled back. | `apply --resume` refuses. Review the system against the pre snapshots, then `apply --abandon` clears the user side. |
-| Root holds an operation the user record does not | `/` was rolled back to a moment root held it, or the user record was lost with a restored home. Every apply refuses. | `apply --system --abandon`, which works from the root record alone. `attach --adopt-system-record` refuses until then. |
+| Root abandoned the operation, or finished it and others since, user side unfinished | An abandon stopped before its last step, or `/home` was restored to a moment during the operation. | `apply --resume` or `--abandon` clears the user side. |
+| The root journal shows the operation started, but the root record no longer holds it | The root record was replaced or removed. A restored `/` takes the journal back with it, so that alone never leaves this. | `apply --resume` refuses. Review the system against the pre snapshots, then `apply --abandon` clears the user side. |
+| Root holds an operation the user record does not | `/` was rolled back to a moment root held it, or the user record was lost with a restored home. Every new apply refuses. | `apply --system --abandon`, which works from the root record alone and leaves an unfinished home operation as it is. `attach --adopt-system-record` refuses until then. |
+| The system is bound, but there is no root record | `/` was rolled back to before the first system apply, or reinstalled. | `apply --system` writes it again. A home apply refuses until then. |
+| A root record the user record does not know | `/home` was restored to before the first system apply completed, or reinstalled. Every new apply refuses. | `supplement attach --adopt-system-record`, with `--new-id` when the root record is of another supplement and this one is to stay. |
+| The two records name another binding | A rebind stopped between root's step and the user's, or `/` or `/home` was restored to before one. Every new apply refuses. | `supplement rebind --path` with the supplement in use now moves both. |
 | An integration left changing by an abandoned operation | Its ledger entry still carries that operation's transition. | `integration NAME adopt` if it is active and wanted, or `integration NAME release`. |
+
+A resume or an abandon of a home operation never waits for the root record: it
+works from what the operation captured, so whatever happened to `/`, the
+unfinished operation can be ended first and the records settled after it.
+`tests/test_recovery.py` holds a test for each row, and stops every command at
+each change it makes to a file, to follow what `status` and the refusals name
+until both applies succeed again.
 
 Anything else refuses and explains; nothing guesses. After an abandoned
 operation, compare the home with its pre snapshot (`snapper -c home status

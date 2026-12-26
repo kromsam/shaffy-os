@@ -147,6 +147,23 @@ class Records:
                 f'not {current["user"]} ({current["home"]})'
             )
 
+    def settlement(self, record, root):
+        """What to do about records that disagree (disagreements())."""
+        if root['pending']:  # first, because a rebind waits for it
+            return f'root holds an operation this user record does not; review it, then run {ABANDON_ROOT}'
+        if record['target']['home'] != root['target']['home']:
+            path = root_state() / f'targets/{root["target"]["uid"]}.json'
+            return f'move {path} aside as root, then run ./bin/shaffy apply --system, which writes a new one'
+        return 'run ./bin/shaffy supplement rebind --path PATH, with the supplement in use now, which moves both'
+
+    def check_agreement(self, record, root):
+        """A new apply needs both records to say the same; a resume or an abandon does not."""
+        problems = disagreements(record, root)
+        if problems:
+            raise RecordError(
+                'the user and root records disagree:\n  ' + '\n  '.join([*problems, self.settlement(record, root)])
+            )
+
 
 def new_record(binding, checkout):
     return {
@@ -161,6 +178,7 @@ def new_record(binding, checkout):
 
 
 ROOT_STATE = Path('/var/lib/shaffy')
+ABANDON_ROOT = './bin/shaffy apply --system --abandon'
 
 
 def root_state():

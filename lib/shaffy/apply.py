@@ -29,7 +29,7 @@ from .dotfiles import Pass, prepare
 from .folders import asset_conflicts
 from .identity import signing_note
 from .loader import SettingsError, load
-from .records import LockedError, RecordError, Records, current_target, disagreements, now, read_root_record
+from .records import LockedError, RecordError, Records, current_target, now, read_root_record
 from .sandbox import RenderError, render
 from .selection import SelectionError, bound_supplement, state_dir
 from .source import manifest as source_manifest
@@ -287,11 +287,15 @@ class HomeApply:
             shutil.rmtree(stale, ignore_errors=True)
 
     def _require_record(self, record):
+        """What every command needs. A resume or an abandon needs no more: it works from what the operation
+        froze, and must stay possible when the root record was restored to an earlier moment."""
         if not record:
             raise ApplyError(
                 'this installation is not bound; run ./bin/shaffy supplement attach --supplement PATH (or --none) first'
             )
         self.records.check_target(record)
+
+    def _require_agreement(self, record):
         root = read_root_record(record['target']['uid'])
         if root and not record['system']['bound']:
             raise ApplyError(
@@ -299,10 +303,12 @@ class HomeApply:
                 'run ./bin/shaffy supplement attach --adopt-system-record'
             )
         if record['system']['bound'] and not root:
-            raise ApplyError('the user record says the system is bound, but there is no root record')
-        problems = disagreements(record, root) if root else []
-        if problems:
-            raise ApplyError('the user and root records disagree:\n  ' + '\n  '.join(problems))
+            raise ApplyError(
+                'the user record says the system is bound, but there is no root record, as after / was restored '
+                'to an earlier snapshot; run ./bin/shaffy apply --system, which writes it again'
+            )
+        if root:
+            self.records.check_agreement(record, root)
 
     # -- the protocol ------------------------------------------------------
     def start(self, op, supplement=None, checkout=None):
@@ -317,6 +323,7 @@ class HomeApply:
                     './bin/shaffy apply --resume, or --abandon if it cannot be resumed'
                 )
             self._require_record(record)
+            self._require_agreement(record)
             bound = Path(record['checkout']['path'])
             override = self.checkout != bound
             if override and (checkout is None or Path(checkout).expanduser().resolve() != self.checkout):
@@ -446,7 +453,8 @@ class HomeApply:
             changing = pending.pop('_changing')
             transitions = pending.pop('_transitions')
             self.units_changed = any(relative.startswith(UNITS) for _, relative in changing)
-            attempt = sum(1 for e in events if e == 'resume-start') + 1
+            # A resume that stopped while it copied left a folder that no event names; keep it and use the next.
+            attempt = len(list((Path(self.state) / 'runs' / op).glob('before-resume-*'))) + 1
             pre = self.prerequisites.snapshot('pre', f'shaffy {op} home resume {attempt}')
             copies = self._copy_before(op, changing, f'before-resume-{attempt}')
             self.records.append(

@@ -250,6 +250,13 @@ def _fail(message):
     return 1
 
 
+def _unfinished(record):
+    return _fail(
+        f'operation {record["pending"]["op"]} is unfinished; run ./bin/shaffy apply --resume first, '
+        'or --abandon if it cannot be resumed'
+    )
+
+
 def attach(args):
     """Bind this installation to a supplement, or record that it uses none."""
     from shaffy.loader import SettingsError, load
@@ -266,9 +273,11 @@ def attach(args):
                 selection = load(ROOT, supplement=args.supplement)['shaffy']['selection']
                 binding = {'mode': 'supplement', 'path': selection['path'], 'supplement_id': selection['supplement_id']}
             root = read_root_record(current_target()['uid'])
+            if args.new_id and not args.adopt_system_record:
+                return _fail('--new-id goes with --adopt-system-record; a first attach accepts any supplement')
             if args.adopt_system_record:
-                # Recognise the root record a system apply left: it must name this user,
-                # home and supplement_id; a supplement that moved since has its root binding moved too.
+                # Recognise the root record a system apply left: it must name this user, home and
+                # supplement_id, or with --new-id another supplement; its binding moves along when it differs.
                 if not root:
                     return _fail('there is no root record for this user to adopt')
                 if root['pending']:
@@ -280,21 +289,25 @@ def attach(args):
                 if existing and existing['system']['bound']:
                     return _fail('this installation already knows its root record')
                 if existing and existing['binding'] != binding:
-                    return _fail('the selected supplement is not the one this installation is bound to')
-                mismatches = [
-                    label
-                    for label, mine, theirs in (
-                        ('target.uid', record['target']['uid'], root['target']['uid']),
-                        ('target.home', record['target']['home'], root['target']['home']),
-                        ('binding.mode', binding['mode'], root['binding']['mode']),
-                        ('binding.supplement_id', binding['supplement_id'], root['binding']['supplement_id']),
+                    return _fail(
+                        'the selected supplement is not the one this installation is bound to; '
+                        'run ./bin/shaffy supplement rebind --path PATH with it first'
                     )
-                    if mine != theirs
-                ]
-                if mismatches:
-                    return _fail('the root record does not match this installation: ' + ', '.join(mismatches))
+                if record['target']['home'] != root['target']['home']:
+                    return _fail(
+                        f'the root record is for the home {root["target"]["home"]}; {records.settlement(record, root)}'
+                    )
+                theirs = root['binding']
+                another = (binding['mode'], binding['supplement_id']) != (theirs['mode'], theirs['supplement_id'])
+                if another and not args.new_id:
+                    made = f'supplement {theirs["supplement_id"]} at {theirs["path"]}' if theirs['path'] else '--none'
+                    return _fail(
+                        f'the root record was made with {made}; name that one to go on with it, or run '
+                        f'./bin/shaffy supplement attach {"--none" if args.none else "--supplement PATH"} '
+                        '--adopt-system-record --new-id to move the root record to this choice'
+                    )
                 op = operation_id()
-                if root['binding']['path'] != binding['path']:
+                if theirs != binding:
                     from shaffy.apply import ApplyError
                     from shaffy.system import SystemApply
 
@@ -309,7 +322,7 @@ def attach(args):
                     binding=binding,
                     checkout=str(ROOT),
                     adopt_system_record=True,
-                    moved_from=root['binding']['path'] if root['binding']['path'] != binding['path'] else None,
+                    moved_from=theirs if theirs != binding else None,
                 )
                 records.write(record)
                 print('Adopted the root record for this installation. Nothing was applied.')
@@ -351,7 +364,7 @@ def _print_affected_integrations():
 def rebind(args):
     """Move the binding to a relocated supplement or another checkout."""
     from shaffy.loader import SettingsError, load
-    from shaffy.records import LockedError, RecordError, Records
+    from shaffy.records import ABANDON_ROOT, LockedError, RecordError, Records, read_root_record
     from shaffy.selection import SelectionError
 
     records = Records()
@@ -362,7 +375,7 @@ def rebind(args):
                 return _fail('this installation is not bound; use ./bin/shaffy supplement attach')
             records.check_target(record)
             if record['pending']:
-                return _fail(f'operation {record["pending"]["op"]} is unfinished; resolve it before rebinding')
+                return _unfinished(record)
             op = operation_id()
             if args.path:
                 selection = load(ROOT, supplement=args.path)['shaffy']['selection']
@@ -373,8 +386,14 @@ def rebind(args):
                         f'not {old["supplement_id"]}; add --new-id to change it deliberately'
                     )
                 new = {'mode': 'supplement', 'path': selection['path'], 'supplement_id': selection['supplement_id']}
-                if record['system']['bound']:
-                    # The root record moves first, in the same operation.
+                root = read_root_record(record['target']['uid']) if record['system']['bound'] else None
+                if root and root['pending']:
+                    return _fail(
+                        f'root holds system operation {root["pending"]["op"]}; review it, then run {ABANDON_ROOT}'
+                    )
+                if root:
+                    # The root record moves first, in the same operation. Without one, as after / was
+                    # restored to an earlier snapshot, the next system apply writes it with this binding.
                     from shaffy.apply import ApplyError
                     from shaffy.system import SystemApply
 
@@ -445,7 +464,7 @@ def integration(args):
                 return _fail('this installation is not bound; use ./bin/shaffy supplement attach')
             records.check_target(record)
             if record['pending']:
-                return _fail(f'operation {record["pending"]["op"]} is unfinished; resolve it first')
+                return _unfinished(record)
             book = ledger.Ledger(records.dir)
             target = {'uid': record['target']['uid'], 'home': record['target']['home']}
             owned = book.read(target)
@@ -517,6 +536,7 @@ def status(args):
     from shaffy import backup
     from shaffy.records import RecordError, Records, disagreements, read_root_record, root_events
     from shaffy.source import release
+    from shaffy.system import root_stands
 
     records = Records()
     try:
@@ -559,15 +579,26 @@ def status(args):
                 for e in root_events(target['uid'], pending['op'])
                 if e.get('event') in ('phase-start', 'resume-start')
             ]
-            if starts:
-                print(
-                    f'  The system may be partly changed. Snapper pre snapshots {starts[-1]["pre"]}; run '
-                    './bin/shaffy apply --resume to finish from the captured settings.'
-                )
-            elif root_events(target['uid'], pending['op']):
+            stands = root_stands(target['uid'], pending['op'])
+            if stands == 'untaken':
+                print('  Root has not taken it. Run ./bin/shaffy apply --resume to clear it.')
+            elif stands == 'complete':
+                print('  Root has completed it. Run ./bin/shaffy apply --resume to record that.')
+            elif stands == 'ended':
+                print('  Root is done with it. Run ./bin/shaffy apply --resume to clear it.')
+            elif stands == 'held' and not starts:
                 print('  Root took the operation but changed nothing yet. Run ./bin/shaffy apply --resume.')
             else:
-                print('  Root has not taken it. Run ./bin/shaffy apply --resume to clear it.')
+                print(
+                    f'  The system may be partly changed. Snapper pre snapshots {starts[-1]["pre"]}; '
+                    + (
+                        'run ./bin/shaffy apply --resume to finish from the captured settings, or '
+                        './bin/shaffy apply --abandon if it cannot be resumed.'
+                        if stands == 'held'
+                        else 'review it, then run ./bin/shaffy apply --abandon: root no longer holds the operation, '
+                        'so it cannot be resumed.'
+                    )
+                )
         elif pending:
             print(f'  Began in checkout {pending["checkout"]}.')
             starts = [
@@ -591,24 +622,21 @@ def status(args):
                 f'{root["last_completed_op"] or "none"}; unfinished '
                 f'{root["pending"]["op"] if root["pending"] else "none"}'
             )
-            for problem in (
-                disagreements(record, root)
-                if record['system']['bound']
-                else [
-                    'a root record exists but the user record does not know it; run '
-                    './bin/shaffy supplement attach --adopt-system-record'
-                ]
-            ):
+            own = pending and pending['scope'] == 'system'  # what to do about it is said above
+            problems = disagreements(record, root) if record['system']['bound'] and not own else []
+            for problem in problems:
                 print(f'  Records disagree: {problem}')
-            if root['pending'] and not (pending and pending['op'] == root['pending']['op']):
+            if problems or (root['pending'] and not own):
+                print(f'  To settle it, {records.settlement(record, root)}')
+            if not record['system']['bound'] and not own:
                 print(
-                    '  Root holds an operation this user record does not (was / rolled back?); '
-                    'review it, then run ./bin/shaffy apply --system --abandon'
+                    '  Records disagree: a root record exists but the user record does not know it; run '
+                    './bin/shaffy supplement attach --adopt-system-record'
                 )
+        elif record['system']['bound']:
+            print('System: bound, but the root record is missing; run ./bin/shaffy apply --system to write it again')
         else:
-            print(
-                f'System: {"bound, but the root record is missing" if record["system"]["bound"] else "not applied yet"}'
-            )
+            print('System: not applied yet')
     if record:
         from shaffy.ledger import Ledger
 
@@ -977,8 +1005,9 @@ def apply(args):
         from shaffy.system import run as run_system
 
         return run_system(ROOT, pending['op'], resume=True)
-    # --system --abandon also clears a root `pending` the user record does not know (after a rollback).
-    if args.abandon and (system_pending or (args.system and not pending)):
+    # --system --abandon also clears a root `pending` the user record does not know (after a rollback),
+    # and never touches an unfinished home operation beside it.
+    if args.abandon and (system_pending or args.system):
         from shaffy.system import run as run_system
 
         return run_system(ROOT, None, abandon=True)
@@ -1088,7 +1117,10 @@ def main(argv):
     bind.add_argument(
         '--adopt-system-record',
         action='store_true',
-        help='recognise the root record an earlier system apply left; changes nothing as root',
+        help='recognise the root record an earlier system apply left; as root, moves at most its binding',
+    )
+    bind.add_argument(
+        '--new-id', action='store_true', help='with --adopt-system-record, move a root record of another supplement'
     )
     bind.set_defaults(run=attach)
     move = actions.add_parser('rebind', help='follow a relocated supplement or checkout')

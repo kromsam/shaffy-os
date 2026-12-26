@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import signal
@@ -168,6 +169,14 @@ class FakeSnapper:
         with self.log.open('a') as stream:
             stream.write(json.dumps({'config': config, 'type': kind, 'pre': pre}) + '\n')
         return len(lines) + 1
+
+
+def _account_exists(uid):
+    """Nobody can resume or abandon the operation of an account that was removed, so it holds nothing up."""
+    try:
+        return bool(pwd.getpwuid(uid))
+    except KeyError:
+        return False
 
 
 def _in_container():
@@ -343,11 +352,12 @@ class Operation:
         for other in sorted(self.targets.glob('*.json')):
             if other == self.record_path:
                 continue
-            pending = json.loads(other.read_text()).get('pending')
-            if pending:
+            held = json.loads(other.read_text())
+            if held.get('pending') and _account_exists(held['target']['uid']):
+                user = held['target']['user']
                 raise RootError(
-                    f'system operation {pending["op"]} of another user is unfinished; '
-                    'it has to be resumed or abandoned first'
+                    f'system operation {held["pending"]["op"]} of another user, {user}, is unfinished; {user} has to '
+                    'run ./bin/shaffy status and resume or abandon it first'
                 )
         record = self.read_record()
         target = {'uid': args.uid, 'user': args.user, 'home': args.home}
@@ -462,9 +472,11 @@ class Operation:
     def _abandon(self):
         record = self._pending_record()
         pre = [e['pre'] for e in self.events() if e['event'] in ('phase-start', 'resume-start')]
+        # The journal first: it is what keeps this copy from being pruned, and the user side reads there
+        # that root is done. While the record still holds the operation, abandoning it again is harmless.
+        self.append('abandoned', pre_snapshots=pre, copy=str(self.op_dir))
         record['pending'] = None
         write_json(self.record_path, record, 0o644)
-        self.append('abandoned', pre_snapshots=pre, copy=str(self.op_dir))
         return {'pre_snapshots': pre, 'copy': str(self.op_dir)}
 
     def rebind(self):
