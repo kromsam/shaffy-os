@@ -1,0 +1,28 @@
+---
+# The supplement of the container that applies every system role (tests/container/roles.sh):
+# each setting a role reads, except the ones tests/test_roles_container.py lists with a
+# reason. Every value is synthetic.
+schema_version: 1
+supplement_id: synthetic-roles
+desktop:
+  browser: zen.desktop
+  boot_splash: shaffy-os
+kde_connect:
+  interface: eth9
+  subnet: 192.0.2.0/24
+localsend:
+  interface: eth9
+  subnet: 192.0.2.0/24
+login:
+  autologin: true
+overrides:
+  keyboard_hwdb: overrides/keyboard.hwdb
+power:
+  charge_limit: {start: 60, end: 80}
+  low_battery_hibernate:
+    low_percent: 18
+    critical_percent: 9
+    action_percent: 4
+tailnet:
+  login_server: "https://headscale.example.invalid"
+  address: 198.51.100.1  # the first one Headscale gives out

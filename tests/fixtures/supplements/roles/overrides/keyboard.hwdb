@@ -1,0 +1,3 @@
+# A key map for a keyboard that does not exist.
+evdev:input:b0003vFFFFpFFFF*
+ KEYBOARD_KEY_70039=esc
