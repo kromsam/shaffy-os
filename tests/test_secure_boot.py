@@ -180,7 +180,12 @@ class FakeMachine:
         return found
 
     def create_keys(self):
-        """As sbctl 0.18 does: three folders count as a whole set, and with fewer it makes every key anew."""
+        """As sbctl 0.18 does: three folders count as a whole set, and with fewer it makes every key anew.
+        It writes the owner's UUID first, but only where there is no file for it."""
+        owner = self.host('var/lib/sbctl/GUID')
+        if not owner.exists():
+            owner.parent.mkdir(parents=True, exist_ok=True)
+            owner.write_text(GUID)
         self.hook_before_keys = self.host(SCRIPT['KERNEL_HOOK']).is_file()
         folders = [self.host(f'var/lib/sbctl/keys/{name}') for _, name in self.KEYS]
         if all(folder.is_dir() for folder in folders):
@@ -197,6 +202,8 @@ class FakeMachine:
     def enrol(self, arguments):
         if not self.flag('SetupMode'):
             raise RuntimeError('sbctl enroll-keys failed: the firmware is not in Setup Mode')
+        if self.host('var/lib/sbctl/GUID').read_text() != GUID:
+            raise RuntimeError('sbctl enroll-keys failed: invalid UUID')
         if self.option_rom and '--microsoft' not in arguments:
             raise RuntimeError('sbctl enroll-keys failed: found an option ROM in the TPM event log')
         extra = MICROSOFT if '--microsoft' in arguments else {}
@@ -348,6 +355,10 @@ class GuardTests(SecureBootCase):
         'sbctl.conf keeps the keys in /elsewhere': lambda m: (
             m.host('etc/sbctl').mkdir(),
             m.host('etc/sbctl/sbctl.conf').write_text('keydir: /elsewhere\n'),
+        ),
+        "sbctl.conf keeps the owner's UUID in /elsewhere": lambda m: (
+            m.host('etc/sbctl').mkdir(),
+            m.host('etc/sbctl/sbctl.conf').write_text('keydir: /var/lib/sbctl/keys\nguid: /elsewhere\n'),
         ),
         'Limine reads it instead': lambda m: m.host('boot/EFI/limine/limine.conf').write_text('timeout: 1\n'),
         'not in Setup Mode': lambda m: m.vendor_keys(),
@@ -661,6 +672,21 @@ class PrepareTests(SecureBootCase):
                 self.assertEqual(self.check()[1], [])
                 self.quietly('enroll', True)
                 self.assertEqual(self.machine.firmware['PK'][0][0], self.machine.own['PK'])
+
+    def test_a_lost_owners_uuid_is_written_again_beside_the_same_keys(self):
+        for lose in (lambda path: path.write_text(''), lambda path: path.unlink()):
+            with self.subTest():
+                self.setUp()
+                self.quietly('prepare')
+                own = self.machine.own
+                lose(self.machine.host('var/lib/sbctl/GUID'))
+                self.assertIn("owner's UUID", self.check()[1][0])
+                with self.assertRaisesRegex(RuntimeError, 'run --prepare first'):
+                    self.quietly('enroll', True)
+                self.assertTrue(self.quietly('prepare')[0])
+                self.assertEqual(self.check()[1], [])
+                self.assertTrue(self.quietly('enroll', True)[0])
+                self.assertEqual(self.machine.own, own)
 
     def test_a_missing_fallback_loader_is_a_note(self):
         self.set_up()

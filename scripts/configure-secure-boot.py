@@ -59,6 +59,7 @@ DEFAULTS = '/etc/default/limine'
 # /usr/lib/initcpio/post, where sbctl installs the hook that signs each kernel image.
 KERNEL_HOOK = '/etc/initcpio/post/sbctl'
 KEYS = '/var/lib/sbctl/keys'
+OWNER = '/var/lib/sbctl/GUID'  # the owner's UUID, under which sbctl enrols the keys
 SBCTL_CONFIG = '/etc/sbctl/sbctl.conf'
 FWUPD_EFI = '/usr/lib/fwupd/efi/fwupdx64.efi'
 FWUPD_SIGNED = FWUPD_EFI + '.signed'
@@ -346,9 +347,10 @@ class SecureBoot:
         problems = self.baseline()
         if not self.path('/usr/bin/sbctl').is_file():
             problems.append('sbctl is not installed: add it to packages.extra in the supplement and apply')
-        keydir = re.search(r'(?m)^\s*keydir:\s*["\']?([^"\'\s#]+)', self.read(SBCTL_CONFIG))
-        if keydir and keydir[1].rstrip('/') != KEYS:
-            problems.append(f'{SBCTL_CONFIG} keeps the keys in {keydir[1]}, while this tool expects them in {KEYS}')
+        for setting, what, usual in (('keydir', 'keys', KEYS), ('guid', "owner's UUID", OWNER)):
+            place = re.search(rf'(?m)^\s*{setting}:\s*["\']?([^"\'\s#]+)', self.read(SBCTL_CONFIG))
+            if place and place[1].rstrip('/') != usual:
+                problems.append(f'{SBCTL_CONFIG} keeps the {what} in {place[1]}, while this tool expects {usual}')
         if problems:
             raise RuntimeError(
                 'this machine is not the supported baseline, so nothing was changed:\n'
@@ -380,6 +382,11 @@ class SecureBoot:
             except ValueError:
                 return None
         return found
+
+    def has_owner(self):
+        """Whether sbctl has the owner's UUID. A power cut can leave the file empty as well, and sbctl then
+        takes that for the UUID."""
+        return bool(re.fullmatch(r'[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', self.read(OWNER).strip()))
 
     def unsafe_keys(self):
         """Private keys another user could read; from their metadata only."""
@@ -607,8 +614,8 @@ class SecureBoot:
             self.path(KERNEL_HOOK).parent.mkdir(parents=True, exist_ok=True)
             write(self.path(KERNEL_HOOK), KERNEL_HOOK_TEXT, 0o755)
             self.change(f'installed {KERNEL_HOOK}, which keeps sbctl from signing kernel images')
-        if own is None:
-            self.create_keys()
+        if own is None or not self.has_owner():
+            self.create_keys(own)
         unsafe = self.unsafe_keys()
         if unsafe:
             raise RuntimeError(f'private keys another user can read: {", ".join(unsafe)}; make them root-only (0400)')
@@ -633,22 +640,24 @@ class SecureBoot:
             self.notes.append('next: --enroll, with the firmware still in Setup Mode')
         return bool(self.changes)
 
-    def create_keys(self):
-        """Make the keys, which the firmware does not hold yet. What an interrupted run left of them moves
-        aside: sbctl takes three folders for a whole set, whatever is in them, and with fewer it writes over
-        the keys that are there."""
+    def create_keys(self, own):
+        """Make the keys, which the firmware does not hold yet, or only the owner's UUID beside a whole set.
+        What an interrupted run left of the keys moves aside: sbctl takes three folders for a whole set,
+        whatever is in them, and with fewer it writes over the keys that are there."""
         keys = self.path(KEYS)
-        if keys.exists():
+        if own is None and keys.exists():
             aside = f'{KEYS}-incomplete-{datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")}'
             keys.rename(self.path(aside))
             flush(keys.parent)
             self.change(f'moved an incomplete set of keys to {aside}')
+        if not self.has_owner():
+            self.path(OWNER).unlink(missing_ok=True)
         print(self.run('sbctl', 'create-keys').strip(), flush=True)
-        if self.own_certificates() is None:
-            raise RuntimeError(f'sbctl create-keys left no whole set of keys in {KEYS}')
-        for path in (*keys.rglob('*'), keys, keys.parent):
+        if self.own_certificates() is None or not self.has_owner():
+            raise RuntimeError(f"sbctl create-keys left no whole set of keys in {KEYS}, or no owner's UUID in {OWNER}")
+        for path in (*keys.rglob('*'), keys, self.path(OWNER), keys.parent):
             flush(path)
-        self.change(f'created the keys in {KEYS}')
+        self.change(f"wrote the owner's UUID in {OWNER}" if own else f'created the keys in {KEYS}')
 
     def replace_config(self, old, new):
         """Replace limine.conf under a loader that may hold its checksum, and would refuse to start with any
@@ -716,7 +725,7 @@ class SecureBoot:
         """Enrol this machine's keys, and Microsoft's unless told not to; return whether the firmware changed."""
         self.require_baseline()
         own = self.own_certificates()
-        if own is None or not self.sbctl_installed():
+        if own is None or not self.has_owner() or not self.sbctl_installed():
             raise RuntimeError('there are no keys to enrol yet: run --prepare first')
         hook = self.kernel_hook()
         problems = self.boot_problems() + ([f'{KERNEL_HOOK} is missing'] if hook == 'absent' else [])
@@ -815,6 +824,8 @@ class SecureBoot:
             own = self.own_certificates() if self.sbctl_installed() else None
             unsafe = self.unsafe_keys() if own else []
             problems += [f'{name} can be read by other users than root' for name in unsafe]
+            if own and not self.has_owner():
+                problems.append(f"{OWNER} does not hold the owner's UUID, which sbctl needs to enrol; run --prepare")
             lines.append(
                 f'Keys: in {KEYS}'
                 if own

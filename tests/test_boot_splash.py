@@ -137,6 +137,8 @@ class FakeMachine:
                 raise RuntimeError('sbctl failed with status 1:\\nno EFI variables')
             return self.noise + json.dumps({'installed': self.keys})
         assert command[:3] == ('sbctl', 'verify', '--json'), command
+        if 'tear' in self.hooks_fail:  # as sbctl 0.18 does with a signed file that is cut short
+            raise RuntimeError('sbctl failed with status 2:\npanic: bytes.Buffer: truncation out of range')
         return self.noise + json.dumps([{'file_name': command[3], 'is_signed': 1}] if self.signed else None)
 
     def rebuilds(self):
@@ -353,6 +355,7 @@ class ConvergeTests(unittest.TestCase):
             for failing, problem in (
                 ('enrol', '/boot/EFI/limine/limine_x64.efi does not hold the checksum of /boot/limine.conf'),
                 ('sign', "/boot/EFI/limine/limine_x64.efi is not signed with sbctl's keys"),
+                ('tear', "/boot/EFI/limine/limine_x64.efi is not signed with sbctl's keys"),
             ):
                 with self.subTest(failing=failing, last=last):
                     self.machine.hooks_fail, self.machine.hooks_last = {failing}, last
@@ -498,7 +501,9 @@ class ConvergeTests(unittest.TestCase):
         self.machine.fail = True
         with self.assertRaisesRegex(RuntimeError, 'limine-mkinitcpio failed'):
             self.converge('shaffy-os')
-        self.assertEqual(self.record(), {'selected': 'shaffy-os', 'rebuild': True})
+        self.assertEqual(
+            self.record(), {'selected': 'shaffy-os', 'rebuild': True, 'replacing': 'cachyos-bootanimation'}
+        )
         self.machine.fail, self.machine.calls = False, []
         self.assertEqual(self.converge('shaffy-os'), (True, []))
         self.assertEqual(self.machine.rebuilds(), 1)
@@ -532,6 +537,19 @@ class ConvergeTests(unittest.TestCase):
         self.assertEqual(self.record(), {'selected': 'custom'})
         self.assertEqual(self.converge('shaffy-os'), (True, []))
         self.assertIn('Theme=shaffy-os\n', self.conf())
+
+    def test_a_change_of_theme_that_stopped_before_the_selection_goes_on_and_can_change_again(self):
+        conf = self.root / 'etc/plymouth/plymouthd.conf'
+        conf.write_text(INSTALLED_CONF.replace('cachyos-bootanimation', 'custom'))
+        self.converge('custom')
+        for theme in ('shaffy-os', 'cachyos-bootanimation'):
+            with mock.patch.dict(SCRIPT['Splash'].converge.__globals__, selecting=mock.Mock(side_effect=OSError)):
+                self.assertRaises(OSError, self.converge, 'shaffy-os')
+            self.assertIn('Theme=custom\n', self.conf())
+            self.assertEqual(self.converge(theme), (True, []))
+            self.assertIn(f'Theme={theme}\n', self.conf())
+            conf.write_text(INSTALLED_CONF.replace('cachyos-bootanimation', 'custom'))
+            self.converge('custom')
 
     def test_a_cachyos_update_reaches_the_copies_and_is_rebuilt(self):
         self.converge('shaffy-os')

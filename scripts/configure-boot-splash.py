@@ -208,7 +208,10 @@ def loader_problems(path, run, conf, enrolled):
                 'start without checking the boot files'
             )
         if signing:
-            found = sbctl_json(run, 'verify', '--json', loader) or []
+            try:
+                found = sbctl_json(run, 'verify', '--json', loader) or []
+            except RuntimeError, subprocess.CalledProcessError:
+                found = []  # sbctl fails, or crashes, on a signed file that is torn
             if not any(item.get('file_name') == loader and item.get('is_signed') == 1 for item in found):
                 problems.append(f"{loader} is not signed with sbctl's keys, so Secure Boot would refuse it")
     return problems
@@ -241,7 +244,7 @@ class Splash:
 
     def keep(self, **changes):
         """Record what this script selected and whether a rebuild is due, before the change it describes."""
-        self.record = {**self.record, **changes}
+        self.record = {key: value for key, value in {**self.record, **changes}.items() if value is not None}
         self.state.mkdir(parents=True, exist_ok=True)
         write(self.record_path, (json.dumps(self.record, indent=2, sort_keys=True) + '\n').encode())
 
@@ -336,7 +339,7 @@ class Splash:
         conf = self.path(CONF)
         text = conf.read_text() if conf.exists() else ''
         current = selection(text)
-        if current not in (*INSTALLED, OWN, theme, self.record.get('selected')):
+        if current not in (*INSTALLED, OWN, theme, self.record.get('selected'), self.record.get('replacing')):
             raise RuntimeError(
                 f'Plymouth shows the theme {current}, which Shaffy OS did not select, so it is left in place. To '
                 f'keep it, set desktop.boot_splash: {current} in the supplement; Shaffy OS then takes over the '
@@ -354,8 +357,9 @@ class Splash:
             self.notes += [f'would select {theme} in {CONF}'] if reselect else []
             self.notes.append('would rebuild the boot images with limine-mkinitcpio')
             return True
-        # Recorded first: an interrupted apply finds it and rebuilds even when the files are right.
-        self.keep(selected=theme, rebuild=True)
+        # Recorded first: an interrupted apply finds it and rebuilds even when the files are right. Until then
+        # the selection it replaces stays Shaffy OS's as well.
+        self.keep(selected=theme, rebuild=True, replacing=current)
         folder = self.path(THEMES) / OWN
         for name in removes:
             self.copy(folder / name)
@@ -389,7 +393,7 @@ class Splash:
             raise RuntimeError(
                 f'limine-mkinitcpio kept the old images: {"; ".join(failed)}. The next apply rebuilds them again'
             )
-        self.keep(rebuild=False)
+        self.keep(rebuild=False, replacing=None)
 
 
 def theme_name(value):
