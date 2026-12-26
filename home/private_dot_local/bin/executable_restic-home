@@ -44,6 +44,7 @@ SAMPLE_LIMIT = 64 * 1024 * 1024  # larger files are not sampled, to keep verific
 ATTEMPTS = 40
 UNREADABLE_LIMIT = 20  # paths kept in the record of an incomplete run
 EXIT_INCOMPLETE = 3  # as restic's own; the service does not retry it
+UNVERIFIED = 'unverified'  # the tag that gives snapshots a retention of their own
 
 
 def require(condition, message):
@@ -141,6 +142,10 @@ def save_json(path, value):
     temp.replace(path)
 
 
+def shown(receipt):
+    return {k: v for k, v in receipt.items() if k not in ('samples', 'verified_snapshots')}
+
+
 def mtime_us(text):
     """A restic node time (nanoseconds, with offset) as integer microseconds since the epoch."""
     match = re.fullmatch(r'(.*T\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)', text)
@@ -195,17 +200,24 @@ class Backup:
         require(self.receipt.exists(), 'There is no verified backup yet; run restic-home backup')
         return json.loads(self.receipt.read_text())
 
+    def earlier_receipt(self):
+        """The receipt a new backup follows; empty when there is none or it is damaged."""
+        try:
+            return dict(json.loads(self.receipt.read_text()))
+        except OSError, ValueError, TypeError:
+            return {}
+
     def attempt(self):
         """Make a verified backup, and until one succeeds record since when and why not.
 
-        `./bin/shaffy status` reads the record (lib/shaffy/backup.py). It counts only while it is
-        newer than the receipt, so a verified backup ends it without another write.
+        `./bin/shaffy status` reads the record (lib/shaffy/backup.py). It names the verified backup
+        it follows, so the next one ends it without another write, whatever the clock says.
         """
         now = datetime.now(UTC).isoformat()
-        record = {'since': now}
+        record = {'after': self.earlier_receipt().get('snapshot_id'), 'since': now}
         try:
             earlier = json.loads(self.unverified.read_text())
-            if not self.receipt.exists() or earlier['since'] > self.last_receipt()['completed_at']:
+            if earlier['after'] == record['after']:
                 record |= earlier
         except OSError, ValueError, KeyError, TypeError:
             pass
@@ -405,12 +417,17 @@ class Backup:
         samples = [{'path': str(marker), 'sha256': hashlib.sha256(text.encode()).hexdigest()}]
         self.verify(snapshot_id, samples)
         samples += self.random_samples(snapshot_id, started_us)
+        repository_id, earlier = self.repository(), self.earlier_receipt()
+        verified = []
+        if earlier.get('repository_id') == repository_id:
+            verified = earlier.get('verified_snapshots', [earlier.get('snapshot_id')])
         receipt = {
             'started_at': started_at,
             'completed_at': datetime.now(UTC).isoformat(),
             'snapshot_id': snapshot_id,
-            'repository_id': self.repository(),
+            'repository_id': repository_id,
             'status': 'verified',
+            'verified_snapshots': [*verified, snapshot_id],
             'samples': samples,
             'verified_samples': len(samples),
             'random_samples': len(samples) - 1,
@@ -418,17 +435,53 @@ class Backup:
             'bytes': summary.get('total_bytes_processed'),
         }
         save_json(self.receipt, receipt)
-        print(json.dumps({k: v for k, v in receipt.items() if k != 'samples'}))
+        print(json.dumps(shown(receipt)))
+
+    def not_verified(self, snapshots, receipt):
+        """The snapshots that failed, incomplete or killed runs left, as far back as the receipt knows."""
+        verified = receipt.get('verified_snapshots', [receipt.get('snapshot_id')])
+        first = min((mtime_us(s['time']) for s in snapshots if s['id'] in verified), default=float('inf'))
+        return [
+            s['id']
+            for s in snapshots
+            if s['id'] not in verified and UNVERIFIED not in s['tags'] and mtime_us(s['time']) > first
+        ]
+
+    def mark(self, snapshot_ids):
+        """Tag snapshots as unverified. restic gives each a new ID, which the record of the runs follows."""
+        lines = self.run('tag', '--json', '--add', UNVERIFIED, *snapshot_ids, stdout=subprocess.PIPE).stdout
+        changes = [json.loads(line) for line in lines.splitlines()]
+        renamed = {c['old_snapshot_id']: c['new_snapshot_id'] for c in changes if c.get('message_type') == 'changed'}
+        try:
+            record = json.loads(self.unverified.read_text())
+            record['incomplete']['snapshot_id'] = renamed[record['incomplete']['snapshot_id']]
+        except OSError, ValueError, KeyError, TypeError:
+            return
+        save_json(self.unverified, record)
 
     def retention(self, apply=False):
         """Plan the retention, and with APPLY remove exactly the snapshots the plan names.
 
-        The policy keeps the newest snapshot of a day, week or month, which can be one that an
-        incomplete or unverified run left behind. The last verified snapshot therefore always stays.
+        The policy keeps the newest snapshot of a day, week or month. It works on each set of tags
+        apart, so APPLY first tags the snapshots that were never verified: they must not take the
+        place of a verified one. The last verified snapshot always stays.
         """
         existing = self.snapshots()
-        allowed = {snapshot['id'] for snapshot in existing}
         receipt = self.last_receipt() if apply or self.receipt.exists() else {}
+        unmarked = self.not_verified(existing, receipt)
+        if apply:
+            require(
+                receipt['status'] == 'verified' and receipt['repository_id'] == self.repository(),
+                'Verify a successful backup before enabling maintenance',
+            )
+            require(
+                receipt['snapshot_id'] in {snapshot['id'] for snapshot in existing},
+                'The last verified backup is missing; run restic-home backup',
+            )
+            if unmarked:
+                self.mark(unmarked)
+                existing = self.snapshots()
+        allowed = {snapshot['id'] for snapshot in existing}
         groups = self.json(*retention_args(self.settings), '--dry-run', '--json')
         remove = [s for group in groups for s in (group.get('remove') or [])]
         for snapshot in remove:
@@ -440,16 +493,12 @@ class Backup:
                 {
                     'snapshots': len(existing),
                     'snapshots_to_remove': len(remove),
+                    'unverified_snapshots_to_tag': len(unmarked),
                     'retention': self.settings['retention'],
                 }
             )
         )
         if apply:
-            require(
-                receipt['status'] == 'verified' and receipt['repository_id'] == self.repository(),
-                'Verify a successful backup before enabling maintenance',
-            )
-            require(receipt['snapshot_id'] in allowed, 'The last verified backup is missing; run restic-home backup')
             if remove:
                 self.run('forget', '--prune', *remove)
             self.run('check')
@@ -464,7 +513,7 @@ def main():
     backup = Backup(home)
     if args.mode == 'status':
         receipt = backup.last_receipt()
-        print(json.dumps({k: v for k, v in receipt.items() if k != 'samples'}, indent=2))
+        print(json.dumps(shown(receipt), indent=2))
         return
     with (backup.cache / 'operation.lock').open('a') as lock:
         deadline = time.monotonic() + int(os.environ.get('RESTIC_LOCK_WAIT_SECONDS', '0'))

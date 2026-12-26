@@ -67,10 +67,13 @@ The public exclusions are regenerable caches, the Trash and Docker's data; the
 settings add personal ones. Routine backup never prunes. Maintenance plans the
 retention first, refuses a plan with any snapshot outside this home's host, path
 and tags, then removes exactly the planned snapshots, prunes and checks. The last
-verified snapshot always stays, also when the policy prefers a later snapshot of
-the same day, week or month that was never verified. Without a receipt for this
-repository whose snapshot is still there, maintenance removes nothing; a
-successful `restic-home backup` lets it continue.
+verified snapshot always stays. A run that was incomplete, failed its
+verification or was killed can leave a snapshot too. Maintenance tags those
+`unverified`, which gives them the same retention apart, so they never take the
+place of a verified snapshot of the same day, week or month. The tag gives a
+snapshot a new ID. Without a receipt for this repository whose snapshot is still
+there, maintenance removes nothing; a successful `restic-home backup` lets it
+continue.
 
 Only the home is backed up, and not all of it. Rootless Docker keeps its images
 and volumes in `~/.local/share/docker`, which is left out: many of those files
@@ -134,7 +137,8 @@ unchanged files but never hidden or excluded ones, that a file changed after the
 backup is not sampled, that maintenance removes only what the policy drops from
 this home's snapshots, that each of its guards stops it before anything is
 removed, that the last verified snapshot survives twenty days of incomplete runs
-with the weekly maintenance in between, that
+with the weekly maintenance in between, that no failed run costs an older
+verified snapshot its place, that
 corrupted samples, an unpinned or different repository and settings rendered for
 another home are refused, and that without a receipt there is no verified backup.
 

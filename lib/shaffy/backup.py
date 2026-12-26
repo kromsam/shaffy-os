@@ -41,8 +41,8 @@ def report(directory, scheduled, now=None):
     now = now or datetime.now(UTC)
     receipt = _read(directory / 'last-success.json', 'completed_at')
     unverified = _read(directory / 'unverified.json', 'since', 'started_at')
-    if unverified and receipt and unverified['since'] <= receipt['completed_at']:
-        unverified = None
+    if unverified and receipt and unverified.get('after') != receipt.get('snapshot_id'):
+        unverified = None  # a later run was verified
     if not (scheduled or receipt or unverified):
         return []
     verified = f'last verified {_ago(receipt["completed_at"], now)}' if receipt else 'no verified backup on record'
@@ -52,7 +52,7 @@ def report(directory, scheduled, now=None):
             lines.append('  Run restic-home backup.')
         elif scheduled and now - receipt['completed_at'] >= OVERDUE:
             lines.append(
-                '  No run has begun since. After this machine was off or asleep, the timer catches up within '
+                '  No later run is on record. After this machine was off or asleep, the timer catches up within '
                 'minutes of a login. If this line stays, look at systemctl --user list-timers '
                 f'restic-home-backup.timer and {JOURNAL}.'
             )
