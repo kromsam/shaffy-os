@@ -181,10 +181,12 @@ class StatusTests(unittest.TestCase):
         return (self.NOW - timedelta(**ago)).isoformat()
 
     def verified(self, **ago):
-        (self.directory / 'last-success.json').write_text(json.dumps({'completed_at': self.at(**ago)}))
+        receipt = {'completed_at': self.at(**ago), 'snapshot_id': str(ago)}
+        (self.directory / 'last-success.json').write_text(json.dumps(receipt))
 
     def unverified(self, since, **fields):
-        record = {'since': since, 'started_at': self.at(hours=1), 'error': None, **fields}
+        after = json.loads((self.directory / 'last-success.json').read_text())['snapshot_id']
+        record = {'after': after, 'since': since, 'started_at': self.at(hours=1), 'error': None, **fields}
         (self.directory / 'unverified.json').write_text(json.dumps(record))
 
     def report(self, scheduled=True):
@@ -196,7 +198,7 @@ class StatusTests(unittest.TestCase):
 
     def test_a_laptop_that_was_off_for_two_weeks_gives_no_alarm(self):
         self.verified(days=14)
-        self.assertIn('14 days ago\n  No run has begun since. After this machine was off', self.report())
+        self.assertIn('14 days ago\n  No later run is on record. After this machine was off', self.report())
         self.assertNotIn('OVERDUE', self.report())
         self.unverified(self.at(hours=1))  # the timer caught up after the login
         self.assertIn('has not finished', self.report())
@@ -228,6 +230,9 @@ class StatusTests(unittest.TestCase):
     def test_a_receipt_from_the_future_is_not_taken_for_a_recent_backup(self):
         self.verified(days=-30)
         self.assertIn('in the future: check the clock', self.report())
+        self.unverified(self.at(days=4), error='restic stopped with exit status 1')
+        for part in ('OVERDUE', 'in the future: check the clock', 'failed: restic stopped with exit status 1'):
+            self.assertIn(part, self.report())
 
 
 @host_test("a real restic; CI's system job runs these, tests/container/system.sh", paths=('/usr/bin/restic',))
@@ -515,23 +520,84 @@ class RealRepositoryTests(unittest.TestCase):
                 backup.retention(apply=True)
             self.assertEqual(self.stored(), before)
 
-    def test_twenty_incomplete_days_leave_the_last_verified_backup_and_a_way_out(self):
-        # As restic on another day: the snapshots carry the day of the run.
+    def on_days_from(self, start):
+        """A client, and a function that runs a step of it as on a later day, which its snapshots carry."""
         dated = Path(self.temporary.name) / 'restic-on-a-day'
         dated.write_text(
             '#!/bin/sh\n[ "$1" = backup ] || exec /usr/bin/restic "$@"\nexec /usr/bin/restic "$@" --time "$RUN_TIME"\n'
         )
         dated.chmod(0o700)
-        self.older('2026-02-02 01:15:00')  # else the policy keeps the verified one as the oldest
         backup = self.pinned()
         backup.command = [str(dated)]
-        start = datetime(2026, 5, 1, 1, 15, tzinfo=UTC)
 
         def run(day, step):
             now = start + timedelta(days=day)
             backup.env['RUN_TIME'] = f'{now:%Y-%m-%d %H:%M:%S}'
             with mock.patch.object(module, 'datetime', mock.Mock(wraps=datetime, now=lambda zone: now)):
                 step()
+
+        return backup, run
+
+    def test_no_failed_run_costs_an_older_verified_backup_its_place(self):
+        [oldest] = self.older('2026-02-02 01:15:00')  # else the policy keeps the first verified one as the oldest
+        backup, run = self.on_days_from(datetime(2026, 5, 1, 1, 15, tzinfo=UTC))
+        folder, verified = self.lock_a_folder(), []
+        folder.chmod(0o700)
+        for day in range(2):
+            run(day, backup.attempt)
+            verified.append(backup.last_receipt()['snapshot_id'])
+            with (
+                mock.patch.object(backup, 'verify', side_effect=RuntimeError('killed')),
+                self.assertRaisesRegex(RuntimeError, 'killed'),
+            ):
+                run(day + 0.2, backup.attempt)
+            folder.chmod(0)
+            with self.assertRaises(module.IncompleteError):
+                run(day + 0.4, backup.attempt)
+            folder.chmod(0o700)
+        backup.retention()
+        self.assertEqual(len(self.stored()), 7)  # the plan alone changes nothing
+        backup.retention(apply=True)
+        left = self.stored()
+        self.assertLessEqual({oldest, *verified}, left)
+        self.assertEqual(len(left), 6)  # and one of the failed runs of each day, but the oldest, as the policy says
+        recorded = json.loads(backup.unverified.read_text())['incomplete']['snapshot_id']
+        self.assertIn(recorded, left)  # the newest incomplete one, which status names by its new ID
+        backup.retention(apply=True)
+        self.assertEqual(self.stored(), left)
+
+    def test_a_receipt_of_an_earlier_release_or_another_repository_marks_no_older_snapshot(self):
+        before = set(self.older('2026-02-02 01:15:00', '2026-03-02 01:15:00'))
+        backup = self.pinned()
+        backup.retention()
+        backup.backup()
+        receipt = backup.last_receipt()
+        del receipt['verified_snapshots']
+        module.save_json(backup.receipt, receipt)
+        backup.retention(apply=True)
+        self.assertLessEqual(before, self.stored())
+        backup.backup()
+        self.assertEqual(
+            backup.last_receipt()['verified_snapshots'], [receipt['snapshot_id'], backup.last_receipt()['snapshot_id']]
+        )
+        module.save_json(backup.receipt, receipt | {'repository_id': 'f' * 64})
+        backup.backup()
+        self.assertEqual(backup.last_receipt()['verified_snapshots'], [backup.last_receipt()['snapshot_id']])
+
+    def test_failures_after_a_backup_that_was_made_with_a_clock_ahead_count_from_the_first(self):
+        backup, run = self.on_days_from(datetime(2026, 5, 1, 1, 15, tzinfo=UTC))
+        run(300, backup.attempt)
+        backup.settings['repository_id'] = 'f' * 64
+        for day in (1, 5):
+            with self.assertRaisesRegex(RuntimeError, 'identity differs'):
+                run(day, backup.attempt)
+        now = datetime(2026, 5, 6, 9, tzinfo=UTC)
+        self.assertIn('OVERDUE', '\n'.join(records.report(backup.state, True, now)))
+
+    def test_twenty_incomplete_days_leave_the_last_verified_backup_and_a_way_out(self):
+        self.older('2026-02-02 01:15:00')  # else the policy keeps the verified one as the oldest
+        start = datetime(2026, 5, 1, 1, 15, tzinfo=UTC)
+        backup, run = self.on_days_from(start)
 
         def status(day):
             return '\n'.join(records.report(backup.state, True, start + timedelta(days=day, hours=8)))
@@ -603,14 +669,15 @@ class RealRepositoryTests(unittest.TestCase):
         self.assertEqual((self.stored(), self.backup.receipt.exists()), (before, False))
         shown('backup')
         receipt = self.backup.last_receipt()
-        self.assertEqual(json.loads(shown('status')), {k: v for k, v in receipt.items() if k != 'samples'})
+        del receipt['samples'], receipt['verified_snapshots']
+        self.assertEqual(json.loads(shown('status')), receipt)
         inspected = json.loads(shown('inspect'))
         self.assertTrue(inspected['matches_settings'])
         self.assertEqual({s['id'] for s in inspected['snapshots']}, self.stored())
         self.assertEqual({s['id'] for s in json.loads(shown('snapshots'))}, self.stored() - {other})
         self.assertEqual(json.loads(shown('retention-plan'))['snapshots_to_remove'], 1)
         self.assertEqual(len(self.stored()), len(before) + 1)
-        self.assertEqual(json.loads(shown('verify'))['verified_samples'], len(receipt['samples']))
+        self.assertEqual(json.loads(shown('verify'))['verified_samples'], receipt['verified_samples'])
         self.assertIn('no errors were found', shown('check'))
         self.assertIn('already name a repository', self.restic_home('init').stderr)
         written = [*self.backup.state.iterdir(), *self.backup.cache.glob('backup.*')]
