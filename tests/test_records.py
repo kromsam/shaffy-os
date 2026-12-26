@@ -160,7 +160,8 @@ class SupplementCommandTests(unittest.TestCase):
         self.assertIn('--adopt-system-record', refused.stderr)
         other = self.shaffy('supplement', 'attach', '--none', '--adopt-system-record')
         self.assertEqual(other.returncode, 1)
-        self.assertIn('binding.mode', other.stderr)
+        self.assertIn('made with supplement my-desktop at ', other.stderr)
+        self.assertIn('supplement attach --none --adopt-system-record --new-id', other.stderr)
         adopted = self.shaffy('supplement', 'attach', '--supplement', str(supplement), '--adopt-system-record')
         self.assertEqual(adopted.returncode, 0, adopted.stderr)
         record = json.loads((self.state / 'shaffy/binding.json').read_text())
@@ -181,8 +182,22 @@ class SupplementCommandTests(unittest.TestCase):
         self.root_record({'mode': 'supplement', 'path': '/where/it/was', 'supplement_id': 'another-id'})
         refused = self.shaffy('supplement', 'attach', '--supplement', str(supplement), '--adopt-system-record')
         self.assertEqual(refused.returncode, 1)
-        self.assertIn('binding.supplement_id', refused.stderr)
-        self.assertNotIn('binding.path', refused.stderr)
+        self.assertIn('made with supplement another-id at /where/it/was', refused.stderr)
+        self.assertIn('--adopt-system-record --new-id', refused.stderr)
+
+    def test_a_first_attach_takes_no_new_id(self):
+        refused = self.shaffy('supplement', 'attach', '--none', '--new-id')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('--new-id goes with --adopt-system-record', refused.stderr)
+        self.assertFalse((self.state / 'shaffy/binding.json').exists())
+
+    def test_a_root_record_of_another_home_is_not_adopted_and_says_what_to_do(self):
+        self.root_record({'mode': 'none', 'path': None, 'supplement_id': None})
+        path = Path(self.env['SHAFFY_TEST_ROOT_STATE']) / f'targets/{os.getuid()}.json'
+        path.write_text(path.read_text().replace(str(Path.home()), '/srv/elsewhere'))
+        refused = self.shaffy('supplement', 'attach', '--none', '--adopt-system-record', '--new-id')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(f'/srv/elsewhere; move {path} aside', refused.stderr)
 
     def test_attach_then_refuse_a_second_attach(self):
         first = self.shaffy('supplement', 'attach', '--supplement', str(ROOT / 'supplement.example'))

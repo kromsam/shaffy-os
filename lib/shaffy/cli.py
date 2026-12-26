@@ -273,9 +273,11 @@ def attach(args):
                 selection = load(ROOT, supplement=args.supplement)['shaffy']['selection']
                 binding = {'mode': 'supplement', 'path': selection['path'], 'supplement_id': selection['supplement_id']}
             root = read_root_record(current_target()['uid'])
+            if args.new_id and not args.adopt_system_record:
+                return _fail('--new-id goes with --adopt-system-record; a first attach accepts any supplement')
             if args.adopt_system_record:
-                # Recognise the root record a system apply left: it must name this user,
-                # home and supplement_id; a supplement that moved since has its root binding moved too.
+                # Recognise the root record a system apply left: it must name this user, home and
+                # supplement_id, or with --new-id another supplement; its binding moves along when it differs.
                 if not root:
                     return _fail('there is no root record for this user to adopt')
                 if root['pending']:
@@ -291,20 +293,21 @@ def attach(args):
                         'the selected supplement is not the one this installation is bound to; '
                         'run ./bin/shaffy supplement rebind --path PATH with it first'
                     )
-                mismatches = [
-                    label
-                    for label, mine, theirs in (
-                        ('target.uid', record['target']['uid'], root['target']['uid']),
-                        ('target.home', record['target']['home'], root['target']['home']),
-                        ('binding.mode', binding['mode'], root['binding']['mode']),
-                        ('binding.supplement_id', binding['supplement_id'], root['binding']['supplement_id']),
+                if record['target']['home'] != root['target']['home']:
+                    return _fail(
+                        f'the root record is for the home {root["target"]["home"]}; {records.settlement(record, root)}'
                     )
-                    if mine != theirs
-                ]
-                if mismatches:
-                    return _fail('the root record does not match this installation: ' + ', '.join(mismatches))
+                theirs = root['binding']
+                another = (binding['mode'], binding['supplement_id']) != (theirs['mode'], theirs['supplement_id'])
+                if another and not args.new_id:
+                    made = f'supplement {theirs["supplement_id"]} at {theirs["path"]}' if theirs['path'] else '--none'
+                    return _fail(
+                        f'the root record was made with {made}; name that one to go on with it, or run '
+                        f'./bin/shaffy supplement attach {"--none" if args.none else "--supplement PATH"} '
+                        '--adopt-system-record --new-id to move the root record to this choice'
+                    )
                 op = operation_id()
-                if root['binding']['path'] != binding['path']:
+                if theirs != binding:
                     from shaffy.apply import ApplyError
                     from shaffy.system import SystemApply
 
@@ -319,7 +322,7 @@ def attach(args):
                     binding=binding,
                     checkout=str(ROOT),
                     adopt_system_record=True,
-                    moved_from=root['binding']['path'] if root['binding']['path'] != binding['path'] else None,
+                    moved_from=theirs if theirs != binding else None,
                 )
                 records.write(record)
                 print('Adopted the root record for this installation. Nothing was applied.')
@@ -1111,7 +1114,10 @@ def main(argv):
     bind.add_argument(
         '--adopt-system-record',
         action='store_true',
-        help='recognise the root record an earlier system apply left; changes nothing as root',
+        help='recognise the root record an earlier system apply left; as root, moves at most its binding',
+    )
+    bind.add_argument(
+        '--new-id', action='store_true', help='with --adopt-system-record, move a root record of another supplement'
     )
     bind.set_defaults(run=attach)
     move = actions.add_parser('rebind', help='follow a relocated supplement or checkout')
