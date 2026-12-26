@@ -127,12 +127,14 @@ class Interruptions:
         global _active
         # What a power cut can still undo: files not yet flushed, and renames and removals whose folder is not.
         self.unflushed, self.undone, self.count, self.failed = set(), {}, 0, None
+        self.flushed = {}  # what each file held when it was flushed: Python may write the rest later
         flush = os.fsync
 
         def fsync(descriptor):
             path = os.readlink(f'/proc/self/fd/{descriptor}')
             flush(descriptor)
             self.unflushed.discard(path)
+            self.flushed[path] = entry(path)[2]
             for name in [name for name in self.undone if os.path.dirname(name) == path]:
                 del self.undone[name]
 
@@ -161,8 +163,8 @@ class Interruptions:
                 self.undone.setdefault(paths[0], entry(paths[0]))
             elif event == 'os.rename':
                 self.undone.setdefault(paths[1], entry(paths[1]))
-                if paths[0] in self.unflushed:
-                    self.unflushed.remove(paths[0])
+                if paths[0] in self.unflushed or entry(paths[0])[2] != self.flushed.get(paths[0], entry(paths[0])[2]):
+                    self.unflushed.discard(paths[0])
                     self.unflushed.add(paths[1])
         finally:
             _active = self
@@ -175,10 +177,14 @@ class Interruptions:
             self.keep(label, files, machine)
             if truncated:
                 self.keep(f'{label}, still empty', {**files, truncated: ('file', 0o600, b'')}, machine)
-            if self.unflushed or self.undone:
-                lost = {**files, **{name: ('file', 0o600, b'') for name in self.unflushed if name in files}}
-                lost = {name: held for name, held in (lost | self.undone).items() if held}
-                self.keep(f'{label}, before the disk has what came earlier', lost, machine)
+            # The disk keeps what is not flushed yet in any order: without all of it, or without one of it.
+            pending = {**{name: ('file', 0o600, b'') for name in self.unflushed if name in files}, **self.undone}
+            for some in [pending, *({name: held} for name, held in pending.items() if len(pending) > 1)]:
+                if some:
+                    lost = {name: held for name, held in (files | some).items() if held}
+                    self.keep(
+                        f'{label}, before the disk has {", ".join(sorted(map(os.path.basename, some)))}', lost, machine
+                    )
         elif self.count == self.at or (self.lasting and self.failed and not self.command):
             self.failed = self.failed or label
             if self.command:

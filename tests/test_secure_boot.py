@@ -3,6 +3,7 @@ boot hooks, and sbctl and the firmware's key store, whose commands act on the fi
 
 import base64
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -247,9 +248,8 @@ class FakeMachine:
             case ('sbctl', 'verify', '--json', path):
                 return json.dumps([{'file_name': path, 'is_signed': 1 if self.signed(path) else 0}])
             case ('sbctl', 'list-files', '--json'):
-                return json.dumps(
-                    [{**entry, 'is_signed': self.signed(entry['output_file'])} for entry in self.database]
-                )
+                there = [entry for entry in self.database if self.host(entry['output_file']).is_file()]
+                return json.dumps([{**entry, 'is_signed': self.signed(entry['output_file'])} for entry in there])
             case ('sbctl', 'sign', '-s', '-o', output, source):
                 self.host(output).write_bytes(self.host(source).read_bytes() + SIGNATURE + self.own['DB'])
                 self.database.append({'file': source, 'output_file': output})
@@ -344,6 +344,12 @@ class GuardTests(SecureBootCase):
         'runs from a snapshot': lambda m: m.mounts.update(
             {'/': {'fstype': 'btrfs', 'fsroot': '/@/.snapshots/4/snapshot'}}
         ),
+        'runs from a snapshot: start': lambda m: m.mounts.update({'/': {'fstype': 'overlay', 'fsroot': '/'}}),
+        'post.d/ runs limine-enroll-config, so': lambda m: m.host(
+            'etc/boot/hooks/post.d/90-limine-enroll-config'
+        ).chmod(0o644),
+        'pre.d/ runs limine-reset-enroll, so': lambda m: shutil.rmtree(m.host('etc/boot/hooks/pre.d')),
+        'Limine is older': lambda m: setattr(m, 'version', 'no version'),
         'package transaction is running': lambda m: m.host('var/lib/pacman/db.lck').write_text(''),
         'sbctl is not installed': lambda m: m.host('usr/bin/sbctl').unlink(),
         'sbctl.conf keeps the keys in /elsewhere': lambda m: (
@@ -364,6 +370,10 @@ class GuardTests(SecureBootCase):
             m.host('etc/initcpio/post').mkdir(parents=True),
             m.host(SCRIPT['KERNEL_HOOK']).write_text('#!/bin/sh\nsbctl sign "$1"\n'),
         ),
+        'does more than exit, so': lambda m: (
+            m.host('etc/initcpio/post').mkdir(parents=True),
+            m.host(SCRIPT['KERNEL_HOOK']).symlink_to('/usr/bin/true'),
+        ),
         'sbctl signs .*vmlinuz': lambda m: m.database.append(
             {'file': GuardTests.KERNEL_PATH, 'output_file': GuardTests.KERNEL_PATH}
         ),
@@ -375,6 +385,39 @@ class GuardTests(SecureBootCase):
                 self.setUp()
                 breaker(self.machine)
                 self.assertRefusedUnchanged('prepare', message=refusal)
+
+    def test_enrolment_refuses_what_changed_since_prepare_before_any_write(self):
+        breakers = {
+            'package transaction is running': self.BREAKERS['package transaction is running'],
+            'post/sbctl is missing': lambda m: m.host(SCRIPT['KERNEL_HOOK']).unlink(),
+            'no keys to enrol yet': lambda m: m.host('var/lib/sbctl/keys/db/db.pem').unlink(),
+        }
+        for refusal, breaker in breakers.items():
+            with self.subTest(refusal=refusal):
+                self.setUp()
+                self.quietly('prepare')
+                breaker(self.machine)
+                self.assertRefusedUnchanged('enroll', True, message=refusal)
+
+    def test_the_layouts_that_are_the_baseline_too(self):
+        for name, change in {
+            'the partition found by its mount': lambda m: m.host('etc/default/limine').write_text(
+                DEFAULTS.replace('ESP_PATH="/boot"\n', '')
+            ),
+            'a hook under another name': lambda m: (
+                m.host('etc/boot/hooks/post.d/90-limine-enroll-config').unlink(),
+                m.host('usr/bin/limine-enroll-config').chmod(0o755),
+                m.host('etc/boot/hooks/post.d/90-enrol').symlink_to(m.host('usr/bin/limine-enroll-config')),
+            ),
+            'a module that adds a hook': lambda m: (
+                m.host('etc/mkinitcpio.conf.d').mkdir(),
+                m.host('etc/mkinitcpio.conf.d/x.conf').write_text('HOOKS+=(btrfs)\n'),
+            ),
+        }.items():
+            with self.subTest(name):
+                self.setUp()
+                change(self.machine)
+                self.assertEqual(self.tool().baseline(), [])
 
     def test_sbctls_configuration_with_its_usual_key_folder_is_accepted(self):
         self.machine.host('etc/sbctl').mkdir()
@@ -486,6 +529,126 @@ class PrepareTests(SecureBootCase):
         self.machine.fail_enrol = True
         with self.assertRaisesRegex(RuntimeError, 'if you must, turn Secure Boot off'):
             self.quietly('prepare')
+
+    def test_a_failed_enrolment_of_limine_conf_never_leaves_a_loader_that_refuses_it(self):
+        self.set_up()
+        self.machine.host('boot/limine-splash.png').write_text('another png')
+        machine, moments = type(self.machine).__call__, []
+
+        def failing(*arguments):
+            machine(self.machine, *arguments)
+            if arguments == ('limine-enroll-config',):
+                raise RuntimeError('killed after it wrote the loader')
+            return ''
+
+        write = SCRIPT['write']
+
+        def watched(path, *arguments):
+            write(path, *arguments)
+            held = re.findall(rb'[0-9a-f]{128}', self.machine.host('boot/EFI/limine/limine_x64.efi').read_bytes())
+            now = b2(self.machine.host('boot/limine.conf').read_bytes()).encode()
+            moments.append(held in ([], [b'0' * 128], [now]))
+
+        tool = SecureBoot(self.root, failing, self.state)
+        config = self.read('boot/limine.conf')
+        with (
+            mock.patch.dict(SecureBoot.replace_config.__globals__, write=watched),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(RuntimeError, 'as they were before this run: killed'),
+        ):
+            tool.replace_config(config, config + '# a new line\n')
+        self.assertEqual(set(moments), {True})
+        self.assertEqual(self.read('boot/limine.conf'), config)
+        self.assertEqual(self.check()[1], [])
+
+    def test_a_failed_command_stops_prepare_even_where_the_boot_files_look_right(self):
+        for command, message in {
+            'limine-mkinitcpio': 'after limine-mkinitcpio: no space.*do not enrol the keys',
+            'limine-enroll-config': 'as they were before this run: no space',
+            'limine-reset-enroll': 'as they were before this run: limine-reset-enroll left a checksum',
+        }.items():
+            with self.subTest(command):
+                self.setUp()
+                machine = type(self.machine).__call__
+                if command == 'limine-reset-enroll':
+                    self.set_up()
+                    self.machine.host('boot/limine-splash.png').write_text('another png')
+                boot = {name: held for name, held in self.machine.files().items() if name.startswith('boot/')}
+
+                def failing(*arguments, command=command, machine=machine):
+                    if arguments != (command,):
+                        return machine(self.machine, *arguments)
+                    if command == 'limine-reset-enroll':
+                        return ''  # it reports success where it failed to unpack the loader
+                    if command == 'limine-mkinitcpio':
+                        machine(self.machine, *arguments)
+                    raise RuntimeError('no space')
+
+                tool = SecureBoot(self.root, failing, self.state)
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, message):
+                    tool.prepare()
+                if command != 'limine-mkinitcpio':
+                    left = {name: held for name, held in self.machine.files().items() if name.startswith('boot/')}
+                    self.assertEqual(left, boot)
+                self.assertIn('preparing', json.loads((self.state / 'secure-boot.json').read_text()))
+
+    def test_a_loader_without_a_place_for_the_checksum_is_damaged(self):
+        self.machine.host('boot/EFI/limine/limine_x64.efi').write_bytes(b'MZ limine')
+        with self.assertRaisesRegex(RuntimeError, 'it is damaged, or not Limine 12'):
+            self.tool().enrolled_checksum()
+
+    def test_limine_conf_changes_only_under_the_lock_of_cachyos_tools(self):
+        locked = []
+
+        def watching(*command):
+            if command[0] in ('limine-reset-enroll', 'limine-enroll-config'):
+                with open(self.machine.host(SCRIPT['LOCK'])) as handle:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        locked.append(command[0])
+            return self.machine(*command)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            SecureBoot(self.root, watching, self.state).prepare()
+        self.assertEqual(locked, ['limine-reset-enroll', 'limine-enroll-config'])
+
+    def test_private_keys_that_others_can_reach_are_refused_and_reported(self):
+        for problem, spoil in {
+            'readable by the group': lambda key: key.chmod(0o440),
+            'readable by everyone': lambda key: key.chmod(0o404),
+            'a link': lambda key: (key.rename(key.with_name('elsewhere')), key.symlink_to('elsewhere')),
+        }.items():
+            with self.subTest(problem):
+                self.setUp()
+                self.set_up()
+                key = self.machine.host('var/lib/sbctl/keys/KEK/KEK.key')
+                spoil(key)
+                name = '/var/lib/sbctl/keys/KEK/KEK.key'
+                self.assertEqual(self.check()[1], [f'{name} can be read by other users than root'])
+                with self.assertRaisesRegex(RuntimeError, f'another user can read: {name}; make them root-only'):
+                    self.quietly('prepare')
+        self.setUp()
+        self.set_up()
+        self.assertEqual(self.tool().unsafe_keys(), [])
+        with mock.patch('os.geteuid', return_value=os.geteuid() + 1):
+            self.assertEqual(len(self.tool().unsafe_keys()), 3)
+
+    def test_keys_that_sbctl_did_not_finish_are_not_used(self):
+        self.machine.create_keys = lambda: self.machine.host('var/lib/sbctl/keys/PK').mkdir(parents=True)
+        with self.assertRaisesRegex(RuntimeError, 'create-keys left no whole set of keys'):
+            self.quietly('prepare')
+
+    def test_a_file_keeps_its_mode_and_the_copies_and_the_record_are_private(self):
+        self.machine.host('etc/default/limine').chmod(0o600)
+        self.quietly('prepare')
+        self.assertEqual(stat.S_IMODE(self.machine.host('etc/default/limine').stat().st_mode), 0o600)
+        self.assertEqual({stat.S_IMODE(p.stat().st_mode) for p in self.state.rglob('*') if p.is_file()}, {0o600})
+
+    def test_a_missing_wallpaper_does_not_stop_prepare(self):
+        self.machine.host('boot/limine-splash.png').unlink()
+        self.quietly('prepare')
+        self.assertIn('wallpaper: boot():/limine-splash.png\n', self.read('boot/limine.conf'))
 
     def test_an_incomplete_set_of_keys_moves_aside_for_a_whole_one(self):
         """sbctl calls three folders a whole set, and with one missing writes over the others."""
@@ -633,6 +796,41 @@ class EnrolTests(SecureBootCase):
         self.assertEqual(self.enrolments(), [('sbctl', 'enroll-keys')])
         self.assertNotIn('enrolling', json.loads((self.state / 'secure-boot.json').read_text()))
 
+    def test_an_enrolment_the_firmware_does_not_hold_is_an_error_and_stays_on_record(self):
+        def nothing(machine):
+            pass
+
+        def without_microsoft(machine):
+            machine.firmware = {db: [(machine.own[db], f'own {db}')] for db in machine.own}
+
+        def without_ours(machine):
+            machine.firmware = {db: [(n.encode(), n) for n in MICROSOFT.get(db, [])] for db in machine.own}
+
+        for name, done in {
+            'nothing was written': nothing,
+            "Microsoft's are missing": without_microsoft,
+            "this machine's are missing": without_ours,
+        }.items():
+            with self.subTest(name):
+                self.setUp()
+                self.quietly('prepare')
+                self.machine.enrol = lambda arguments, done=done: done(self.machine)
+                with self.assertRaisesRegex(RuntimeError, 'does not list this machine'):
+                    self.quietly('enroll', True)
+                self.assertIn('enrolling', json.loads((self.state / 'secure-boot.json').read_text()))
+
+    def test_an_enrolment_that_failed_half_way_stays_on_record(self):
+        self.quietly('prepare')
+
+        def half(arguments):
+            self.machine.firmware['DB'] = [(self.machine.own['DB'], 'own DB')]
+            raise RuntimeError('sbctl enroll-keys failed: the firmware refused KEK')
+
+        self.machine.enrol = half
+        with self.assertRaisesRegex(RuntimeError, 'refused KEK'):
+            self.quietly('enroll', True)
+        self.assertIn('enrolling', json.loads((self.state / 'secure-boot.json').read_text()))
+
     def test_an_enrolment_that_finished_unrecorded_is_recorded_by_the_next_run(self):
         self.quietly('prepare')
         self.tool().keep(enrolling={'time': '2026-11-09T12:00:00+00:00', 'microsoft': True})
@@ -650,6 +848,25 @@ class EnrolTests(SecureBootCase):
         self.machine.firmware = {'PK': [], 'KEK': [(b'Vendor KEK', 'Vendor KEK')], 'DB': [(b'Vendor DB', 'Vendor DB')]}
         _, _, err = self.quietly('enroll', True)
         self.assertIn('no longer trust Vendor DB, Vendor KEK', err)
+
+    def test_enrolling_over_microsofts_and_this_machines_keys_names_none_of_them(self):
+        self.quietly('prepare')
+        self.machine.firmware = {
+            'PK': [],
+            'KEK': [(self.machine.own['KEK'], 'own KEK'), (b'ms', MICROSOFT['KEK'][0])],
+            'DB': [(b'ms', MICROSOFT['DB'][0])],
+        }
+        self.assertEqual(self.quietly('enroll', True)[2], '')
+
+    def test_changing_whether_microsofts_keys_are_there_needs_setup_mode(self):
+        for microsoft in (True, False):
+            with self.subTest(microsoft=microsoft):
+                self.setUp()
+                self.set_up(microsoft)
+                held = f"it holds these keys {'with' if microsoft else 'without'} Microsoft's"
+                self.assertRefusedUnchanged('enroll', not microsoft, message=held)
+                self.machine.set_flags(secure_boot=False, setup=True)
+                self.assertTrue(self.quietly('enroll', not microsoft)[0])
 
     def test_a_disk_unlocked_by_the_tpm_is_warned_about(self):
         self.machine.host('etc/crypttab').write_text('cryptroot /dev/nvme0n1p2 none tpm2-device=auto\n')
@@ -741,6 +958,47 @@ class CheckTests(SecureBootCase):
         self.assertEqual(found['missing'], ['fslabel(DATA):/vmlinuz'])
         self.assertEqual(found['elsewhere'], [f'fslabel(DATA):/initramfs#{"ab" * 64}'])
 
+    def test_each_file_an_entry_names_is_checked_whatever_comes_before_it(self):
+        good = b2(self.machine.host('boot/limine-splash.png').read_bytes())
+        outside = self.machine.host('etc/default/limine')
+        found = self.tool().hashes(
+            f'wallpaper: fslabel(DATA):/w.png\nterm_font: boot():/none\n#path: boot():/commented\n'
+            '/A\nprotocol: efi\npath: boot():/EFI/other.efi\nmodule_path: boot():/limine-splash.png\n'
+            f'/B\nprotocol: linux\npath: boot():/limine-splash.png#{good}\nmodule_path: boot():/gone#{good}\n'
+            f'dtb_path: boot():/../etc/default/limine#{b2(outside.read_bytes())}\n'
+        )
+        self.assertEqual(
+            found,
+            {
+                'files': ['/boot/limine-splash.png'] * 2,
+                'hashed': [f'boot():/limine-splash.png#{good}'],
+                'missing': ['boot():/limine-splash.png'],
+                'wrong': [f'boot():/gone#{good}', f'boot():/../etc/default/limine#{b2(outside.read_bytes())}'],
+                'cosmetic': ['boot():/none'],
+                'elsewhere': ['fslabel(DATA):/w.png'],
+            },
+        )
+
+    def test_a_firmware_that_lacks_one_of_this_machines_keys_is_not_this_machines(self):
+        for database in ('PK', 'KEK', 'DB'):
+            with self.subTest(database):
+                self.setUp()
+                self.set_up()
+                self.machine.firmware[database] = [(b'other', 'Other')]
+                self.assertIn("Firmware keys: not this machine's", self.check()[0])
+
+    def test_a_loader_that_sbctl_cannot_read_is_not_signed(self):
+        self.set_up()
+
+        def torn(*command):
+            if command[:2] == ('sbctl', 'verify'):
+                raise RuntimeError('sbctl verify failed: EOF')
+            return self.machine(*command)
+
+        self.assertIs(SecureBoot(self.root, torn, self.state).signed('/boot/EFI/limine/limine_x64.efi'), False)
+        other = json.dumps([{'file_name': '/boot/other.efi', 'is_signed': 1}])
+        self.assertFalse(SecureBoot(self.root, lambda *command: other, self.state).signed('/boot/loader.efi'))
+
     def test_an_unsigned_limine_fallback_is_a_note(self):
         self.set_up()
         self.machine.host('boot/EFI/BOOT').mkdir(parents=True)
@@ -757,9 +1015,20 @@ class CheckTests(SecureBootCase):
             'does not hold the checksum': lambda m: m.host('boot/limine.conf').write_text(
                 m.host('boot/limine.conf').read_text() + '\ntimeout: 3\n'
             ),
+            'limine.conf is missing': lambda m: m.host('boot/limine.conf').unlink(),
+            'does not set ENABLE_ENROLL_LIMINE_CONFIG=yes': lambda m: (
+                m.host('etc/limine-entry-tool.conf').write_text(
+                    ''.join(f'{k}={v}\n' for k, v in SCRIPT['SETTINGS'].items())
+                ),
+                m.host('etc/default/limine').write_text(DEFAULTS),
+            ),
             'sbctl signs': lambda m: m.database.append({'file': f'/{kernel}', 'output_file': f'/{kernel}'}),
             'turns hibernation off': lambda m: (
                 m.host('sys/kernel/security/lockdown').write_text('none [integrity] confidentiality\n'),
+                m.host('sys/power/resume').write_text('253:0\n'),
+            ),
+            '(none) turns hibernation off': lambda m: (
+                m.host('sys/power/disk').write_text('[disabled]\n'),
                 m.host('sys/power/resume').write_text('253:0\n'),
             ),
             'malformed': lambda m: m.host('etc/default/limine').write_text(SCRIPT['END'] + SCRIPT['BEGIN']),
@@ -775,12 +1044,76 @@ class CheckTests(SecureBootCase):
                 self.assertTrue(any(problem in p for p in self.check()[1]), self.check()[1])
 
     def test_windows_without_microsofts_keys_is_a_problem(self):
-        self.setUp(windows=True)
-        self.quietly('prepare')
-        self.machine.firmware = {
-            db: [(self.machine.own[db], f'own {db}')] for db in ('PK', 'KEK', 'DB')
-        }  # as if enrolled by hand without them
-        self.assertTrue(any('refuses Windows' in p for p in self.check()[1]))
+        for name, change in {
+            'its files and its entry': lambda m: None,
+            'its files': lambda m: setattr(m, 'windows', False),
+            'its entry': lambda m: m.host('boot/EFI/Microsoft/Boot/bootmgfw.efi').unlink(),
+        }.items():
+            with self.subTest(name):
+                self.setUp(windows=True)
+                change(self.machine)
+                self.quietly('prepare')
+                self.assertFalse(any('refuses Windows' in p for p in self.check()[1]))
+                self.machine.firmware = {
+                    db: [(self.machine.own[db], f'own {db}')] for db in ('PK', 'KEK', 'DB')
+                }  # as if enrolled by hand without them
+                self.assertTrue(any('refuses Windows' in p for p in self.check()[1]))
+
+    def test_windows_raises_no_alarm_where_it_starts_or_is_not_there(self):
+        for windows, microsoft in ((True, True), (False, False)):
+            with self.subTest(windows=windows, microsoft=microsoft):
+                self.setUp(windows=windows)
+                self.set_up(microsoft)
+                self.assertEqual(self.check()[1], [])
+
+    def test_the_report_of_a_machine_without_a_part_of_it(self):
+        self.setUp(fwupd=True)
+        self.machine.host('etc/fwupd/fwupd.conf').write_text('')
+        report = self.check()[0]
+        self.assertIn('Firmware keys: none', report)
+        self.assertIn('fwupd: its EFI program not signed; with shim', report)
+        self.machine.vendor_keys()
+        self.machine.set_flags(secure_boot=True, setup=False)
+        tool = self.tool()
+        self.assertIn(
+            "Firmware keys: not this machine's; also Vendor DB, Vendor KEK, Vendor Platform Key", tool.check()[0]
+        )
+        self.assertTrue(any("on with keys that are not this machine's" in note for note in tool.notes))
+        self.assertTrue(any('cannot install firmware capsules' in note for note in tool.notes))
+        self.machine.host('usr/bin/sbctl').unlink()
+        self.assertIn('Keys: sbctl is not installed', self.check()[0])
+        shutil.rmtree(self.machine.host('sys/firmware/efi'))
+        self.assertEqual(self.check(), ('Secure Boot: none, the machine did not start through UEFI', []))
+
+    def test_a_set_up_machine_has_no_notes(self):
+        self.setUp(fwupd=True)
+        self.set_up()
+        self.machine.host('boot/EFI/BOOT').mkdir(parents=True)
+        self.machine.host('boot/EFI/BOOT/BOOTX64.EFI').write_bytes(b'MZ another loader')
+        tool = self.tool()
+        self.assertEqual((tool.check()[1], tool.notes), ([], []))
+
+    def test_the_commands_exit_status_tells_a_problem(self):
+        main = SCRIPT['main']
+
+        def status(*argv, problems=()):
+            tool = mock.Mock(notes=['note'])
+            tool.check.return_value = ['line'], list(problems)
+            tool.prepare.return_value = tool.enroll.return_value = True
+            with (
+                mock.patch.dict(main.__globals__, {'SecureBoot': lambda *_: tool}),
+                mock.patch('os.geteuid', return_value=0),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                result = main(list(argv))
+            return result, [call[0] for call in tool.method_calls], out.getvalue()
+
+        self.assertEqual(status()[:2], (0, ['check']))
+        found = status('--check', problems=['the loader is not signed'])
+        self.assertEqual(found[:2], (1, ['check']))
+        self.assertIn('problem: the loader is not signed', found[2])
+        self.assertEqual(status('--prepare')[:2], (0, ['prepare']))
+        self.assertEqual(status('--enroll')[:2], (0, ['enroll']))
 
     def test_the_wallpaper_without_a_hash_is_only_a_note(self):
         tool = self.tool()
@@ -808,6 +1141,40 @@ class FwupdTests(SecureBootCase):
         self.assertFalse(self.quietly('prepare')[0])
         self.assertEqual(self.machine.writes(), [])
 
+    def test_fwupds_program_is_signed_again_when_it_is_not_as_prepare_left_it(self):
+        signed = '/usr/lib/fwupd/efi/fwupdx64.efi.signed'
+        for name, change in {
+            'gone': lambda m: m.host(signed).unlink(),
+            'unsigned': lambda m: m.host(signed).write_bytes(b'MZ fwupd, newer'),
+            'not registered': lambda m: m.database.clear(),
+            'registered elsewhere': lambda m: m.database[0].update(output_file='/elsewhere'),
+        }.items():
+            with self.subTest(name):
+                self.setUp(fwupd=True)
+                self.quietly('prepare')
+                change(self.machine)
+                self.machine.calls.clear()
+                self.assertTrue(self.quietly('prepare')[0])
+                self.assertEqual([c[:2] for c in self.machine.writes()], [('sbctl', 'sign')])
+                self.assertTrue(self.machine.signed(signed))
+
+    def test_fwupds_files_are_copied_before_they_change(self):
+        self.setUp(fwupd=True)
+        signed, config = 'usr/lib/fwupd/efi/fwupdx64.efi.signed', 'etc/fwupd/fwupd.conf'
+        self.machine.host(signed).write_bytes(b'MZ fwupd, signed by someone else')
+        before = self.machine.files()
+        self.quietly('prepare')
+        (copies,) = self.state.glob('before-*')
+        for name in (signed, config):
+            self.assertNotEqual(self.machine.host(name).read_bytes(), before[name][0], name)
+            self.assertEqual((copies / name).read_bytes(), before[name][0], name)
+
+    def test_a_missing_fwupd_configuration_is_made_as_its_package_would(self):
+        self.setUp(fwupd=True)
+        self.machine.host('etc/fwupd/fwupd.conf').unlink()
+        self.quietly('prepare')
+        self.assertEqual(stat.S_IMODE(self.machine.host('etc/fwupd/fwupd.conf').stat().st_mode), 0o640)
+
     def test_the_shim_setting_counts_only_in_its_section(self):
         self.setUp(fwupd=True)
         self.machine.host('etc/fwupd/fwupd.conf').write_text('[fwupd]\nDisableShimForSecureBoot=true\n')
@@ -819,6 +1186,13 @@ class FwupdTests(SecureBootCase):
         self.quietly('prepare')
         self.assertEqual([c for c in self.machine.calls if c[:2] == ('sbctl', 'sign')], [])
         self.assertFalse(self.machine.host('etc/fwupd').exists())
+
+
+class CommandTests(unittest.TestCase):
+    def test_a_failed_command_says_what_it_printed(self):
+        self.assertEqual(SCRIPT['run']('sh', '-c', 'echo $LC_ALL'), 'C\n')
+        with self.assertRaisesRegex(RuntimeError, 'sh -c .* failed with status 3:\\nwhy'):
+            SCRIPT['run']('sh', '-c', 'echo why >&2; exit 3')
 
 
 class ManagedLinesTests(unittest.TestCase):
