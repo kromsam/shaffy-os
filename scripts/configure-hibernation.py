@@ -140,6 +140,14 @@ def split_fstab(text):
     return text[:start] + text[stop:], (start, stop)
 
 
+def with_fstab_block(text, uuid):
+    """fstab with this script's block, in the place of the old one or at the end."""
+    _, block = split_fstab(text)
+    if block:
+        return text[: block[0]] + fstab_block(uuid) + text[block[1] :]
+    return text.rstrip('\n') + '\n\n' + fstab_block(uuid)
+
+
 def kernel_entries(text, machine_id, names):
     """(title, parameters) of each Linux entry directly under this machine's OS entry in limine.conf: the
     one the entry tool marks with the machine-id, else the one titled with a name it gives the OS. The
@@ -439,6 +447,27 @@ class Hibernation:
         lines = self.run('limine-entry-tool', '--get-cmdline', kernel).strip().splitlines()
         return tokens(lines[-1]) if lines else []
 
+    def swap_mounted(self, fs):
+        """Whether the subvolume is mounted at /swap. Refuses anything else that is mounted there."""
+        found = self.mount(MOUNT)
+        expected = {'fstype': 'btrfs', 'uuid': fs['uuid'], 'fsroot': f'/{SUBVOLUME}'}
+        if found and any(found[key] != value for key, value in expected.items()):
+            raise RuntimeError(f'{MOUNT} is mounted from {found["source"]}, not from the subvolume {SUBVOLUME} of /')
+        return bool(found)
+
+    def unmounted_subvolume(self):
+        """Whether the subvolume exists, while nothing is mounted at /swap. Refuses a /swap that is no empty folder."""
+        folder = self.path(MOUNT)
+        if folder.is_symlink() or (folder.exists() and (not folder.is_dir() or any(folder.iterdir()))):
+            raise RuntimeError(f'{MOUNT} is not mounted and is not an empty folder')
+        listed = self.run('btrfs', 'subvolume', 'list', '/')
+        return bool(re.search(rf'(?m)^ID \d+ gen \d+ top level 5 path {SUBVOLUME}$', listed))
+
+    def no_snapshots_of_swap(self):
+        for path in self.config_files('/etc/snapper/configs/*'):
+            if any(re.fullmatch(r'\s*SUBVOLUME=["\']?/swap/?["\']?\s*', line) for line in active_lines(path)):
+                raise RuntimeError(f'{self.name(path)} takes snapshots of {MOUNT}, where a swap file cannot be')
+
     def swap_file(self):
         """None without a file; else its size, mode, owner and resume offset (None if it is no swap file)."""
         path = self.path(FILE)
@@ -606,6 +635,9 @@ class Hibernation:
         return file
 
     def setup(self, size):
+        """Refuse what shows without a change before anything is written. Then make only what is missing,
+        so that a run after an interrupted one goes on where that stopped. The rest is refused on the way,
+        such as a wrong file in a subvolume that has to be mounted first."""
         fs = self.filesystem()
         if self.record.get('filesystem', fs['uuid']) != fs['uuid']:
             raise RuntimeError(f'{self.record_path} records another filesystem than the one of /')
@@ -614,28 +646,47 @@ class Hibernation:
         default = self.cmdline_reaches()
         kernels = self.kernels()
         fstab = self.path('/etc/fstab').read_text()
-        base, block = split_fstab(fstab)
-        mounted = self.mount(MOUNT)
-        expected = {'fstype': 'btrfs', 'uuid': fs['uuid'], 'fsroot': f'/{SUBVOLUME}'}
-        if mounted and any(mounted[key] != value for key, value in expected.items()):
-            raise RuntimeError(f'{MOUNT} is mounted from {mounted["source"]}, not from the subvolume {SUBVOLUME} of /')
+        base, _ = split_fstab(fstab)
+        mounted = self.swap_mounted(fs)
         file = self.swap_file() if mounted else None
         places = self.foreign(fs, base, file and file['offset'])
         if places:
             raise RuntimeError(handover(places))
-        for path in self.config_files('/etc/snapper/configs/*'):
-            if any(re.fullmatch(r'\s*SUBVOLUME=["\']?/swap/?["\']?\s*', line) for line in active_lines(path)):
-                raise RuntimeError(f'{self.name(path)} takes snapshots of {MOUNT}, where a swap file cannot be')
-        exists = bool(mounted)
-        if not mounted:
-            folder = self.path(MOUNT)
-            if folder.is_symlink() or (folder.exists() and (not folder.is_dir() or any(folder.iterdir()))):
-                raise RuntimeError(f'{MOUNT} is not mounted and is not an empty folder')
-            listed = self.run('btrfs', 'subvolume', 'list', '/')
-            exists = bool(re.search(rf'(?m)^ID \d+ gen \d+ top level 5 path {SUBVOLUME}$', listed))
+        self.no_snapshots_of_swap()
+        exists = mounted or self.unmounted_subvolume()
         if (mounted or not exists) and not self.usable(file, size):
             self.room(size, file)
 
+        mounted, file = self.provide_subvolume(fs, size, exists, mounted, file)
+        if mounted:
+            file = self.provide_file(size, file)
+        elif not exists:  # only in a check, which made no subvolume to look inside
+            self.act(f'create the {size} GiB swap file {FILE}')
+        if FILE not in self.active() and self.act(f'switch on {FILE} at priority {PRIORITY}'):
+            self.run('swapon', '--priority', str(PRIORITY), FILE)
+        wanted = with_fstab_block(fstab, fs['uuid'])
+        if wanted != fstab and self.act(f'add {MOUNT} and {FILE} to /etc/fstab'):
+            self.copy('/etc/fstab')
+            write(self.path('/etc/fstab'), wanted)
+            self.run('systemctl', 'daemon-reload')
+        if default and self.act('change KERNEL_CMDLINE[default]= to += in /etc/default/limine'):
+            self.copy('/etc/default/limine')
+            write(default, re.sub(r'(?m)^(\s*KERNEL_CMDLINE\[default\]\s*)=', r'\1+=', default.read_text()))
+        offset = file['offset'] if file else None
+        if offset is None:  # only in a check: the file is still to be made, or in a subvolume not mounted
+            self.act(f'write {DROPIN} and regenerate the Limine entries')
+            return
+        self.provide_resume(conf, kernels, [f'resume=UUID={fs["uuid"]}', f'resume_offset={offset}'])
+
+        memory = int(re.search(r'(?m)^MemTotal:\s+(\d+) kB', self.path('/proc/meminfo').read_text())[1]) * 1024
+        if size * GIB < memory:
+            self.notes.append(f'{FILE} ({size} GiB) is smaller than the memory ({memory / GIB:.1f} GiB)')
+        if not self.resumes_from(fs, offset):
+            self.notes.append(f'this boot does not resume from {FILE} yet: reboot, then test a hibernation')
+
+    def provide_subvolume(self, fs, size, exists, mounted, file):
+        """Have the subvolume made, mounted and recorded; return whether it is mounted, and its swap file.
+        A check leaves one that is not mounted as it is."""
         adopting = exists and not mounted and not self.record
         if adopting and self.act(f'mount the existing subvolume {SUBVOLUME} at {MOUNT} and adopt its swap file'):
             # A subvolume from before: look inside before taking it over.
@@ -653,42 +704,27 @@ class Hibernation:
         if not mounted and not adopting and self.act(f'mount {SUBVOLUME} at {MOUNT}'):
             self.mount_swap(fs)
             mounted, file = True, self.swap_file()
-        if mounted and self.usable(file, size):
+        return mounted, file
+
+    def provide_file(self, size, file):
+        """Have a swap file of `size` GiB in the mounted subvolume, and return it. A check returns `file`,
+        what is there now."""
+        if self.usable(file, size):
             if self.apply and self.record.get('creating'):
                 self.keep(creating=False)
             if file['mode'] != 0o600 and self.act(f'make {FILE} readable by root only'):
                 os.chmod(self.path(FILE), 0o600)
-        elif mounted:
-            self.room(size, file)
-            if file:  # this script's own unfinished file, which usable() let through
-                if FILE in self.active():
-                    raise RuntimeError(f'{FILE} is unfinished but switched on; switch it off and apply again')
-                if self.act(f'remove the unfinished {FILE}'):
-                    self.path(FILE).unlink()
-            if self.act(f'create the {size} GiB swap file {FILE}'):
-                file = self.create_file(size)
-        elif not exists:
-            self.act(f'create the {size} GiB swap file {FILE}')
-        if FILE not in self.active() and self.act(f'switch on {FILE} at priority {PRIORITY}'):
-            self.run('swapon', '--priority', str(PRIORITY), FILE)
-        wanted = (
-            fstab[: block[0]] + fstab_block(fs['uuid']) + fstab[block[1] :]
-            if block
-            else fstab.rstrip('\n') + '\n\n' + fstab_block(fs['uuid'])
-        )
-        if wanted != fstab and self.act(f'add {MOUNT} and {FILE} to /etc/fstab'):
-            self.copy('/etc/fstab')
-            write(self.path('/etc/fstab'), wanted)
-            self.run('systemctl', 'daemon-reload')
+            return file
+        self.room(size, file)
+        if file:  # this script's own unfinished file, which usable() let through
+            if FILE in self.active():
+                raise RuntimeError(f'{FILE} is unfinished but switched on; switch it off and apply again')
+            if self.act(f'remove the unfinished {FILE}'):
+                self.path(FILE).unlink()
+        return self.create_file(size) if self.act(f'create the {size} GiB swap file {FILE}') else file
 
-        if default and self.act('change KERNEL_CMDLINE[default]= to += in /etc/default/limine'):
-            self.copy('/etc/default/limine')
-            write(default, re.sub(r'(?m)^(\s*KERNEL_CMDLINE\[default\]\s*)=', r'\1+=', default.read_text()))
-        offset = file['offset'] if file else None
-        if offset is None:
-            self.act(f'write {DROPIN} and regenerate the Limine entries')
-            return
-        ours = [f'resume=UUID={fs["uuid"]}', f'resume_offset={offset}']
+    def provide_resume(self, conf, kernels, ours):
+        """Have the kernels' command line and every Limine entry hold `ours`, the resume parameters."""
         text = HEADER + f'KERNEL_CMDLINE[default]+="{" ".join(ours)}"\n'
         path = self.path(DROPIN)
         if (path.read_text() if path.exists() else None) != text or self.record.get('regenerate'):
@@ -707,11 +743,6 @@ class Hibernation:
         problems = self.entry_problems(conf, ours, present=True)
         if (self.record.get('regenerate') or problems) and self.act('regenerate the Limine entries'):
             self.regenerate(conf, ours, present=True)
-        memory = int(re.search(r'(?m)^MemTotal:\s+(\d+) kB', self.path('/proc/meminfo').read_text())[1]) * 1024
-        if size * GIB < memory:
-            self.notes.append(f'{FILE} ({size} GiB) is smaller than the memory ({memory / GIB:.1f} GiB)')
-        if not self.resumes_from(fs, offset):
-            self.notes.append(f'this boot does not resume from {FILE} yet: reboot, then test a hibernation')
 
     def remove(self):
         fstab = self.path('/etc/fstab').read_text()
