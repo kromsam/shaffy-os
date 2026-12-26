@@ -4,13 +4,16 @@ Every repository is a new one in a temporary folder, named explicitly in the set
 """
 
 import base64
+from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -106,6 +109,35 @@ class BackupScope(unittest.TestCase):
     def test_snapshot_times_compare_with_the_file_system_in_microseconds(self):
         self.assertEqual(module.mtime_us('2026-09-24T06:14:52.705913113+02:00'), 1790223292705913)
         self.assertEqual(module.mtime_us('2026-09-24T04:14:52Z'), 1790223292000000)
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected snapshot time'):
+            module.mtime_us('yesterday')
+
+    def test_the_paths_restic_could_not_read_are_named_once_and_shortened(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / 'log'
+            lines = ['a warning', '[]', '{"message_type":"status","item":"/no"}']
+            lines += [f'{{"message_type":"error","during":"scan","item":"{name}"}}' for name in ('/no', '/a')]
+            lines += [f'{{"message_type":"error","during":"archival","item":"/{name}"}}' for name in 'aabcd']
+            log.write_text('\n'.join(lines))
+            self.assertEqual(module.parse_unreadable(log), ['/a', '/b', '/c', '/d'])
+        for paths, shown in (
+            ([], 'could not read every file. The'),
+            (['/a', '/b', '/c'], "could not read '/a', '/b', '/c'. The"),
+            (['/a', '/b', '/c', '/d'], "could not read '/a', '/b', '/c', .... The"),
+        ):
+            self.assertIn(shown, str(module.IncompleteError('f' * 64, paths)))
+
+    def test_a_receipt_is_on_the_disk_before_it_gets_its_name(self):
+        synced, flush = [], os.fsync
+
+        def fsync(descriptor):
+            synced.append(Path(f'/proc/self/fd/{descriptor}').read_text())
+            flush(descriptor)
+
+        with tempfile.TemporaryDirectory() as temp, mock.patch('os.fsync', fsync):
+            path = Path(temp) / 'last-success.json'
+            module.save_json(path, {'status': 'verified'})
+            self.assertEqual(synced, [path.read_text()])
 
     def test_the_receipt_is_read_from_the_state_directory(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -115,10 +147,16 @@ class BackupScope(unittest.TestCase):
             for name in ['password', 'id_ed25519', 'ssh_config', 'known_hosts', 'excludes']:
                 (config / name).write_text('fixture\n')
             backup = module.Backup(home, {**SETTINGS, 'home': str(home)})
+            self.assertEqual({stat.S_IMODE(p.stat().st_mode) for p in (backup.cache, backup.state)}, {0o700})
             with self.assertRaisesRegex(RuntimeError, 'no verified backup yet'):
                 backup.last_receipt()
             (backup.state / 'last-success.json').write_text('{"snapshot_id": "own"}')
             self.assertEqual(backup.last_receipt()['snapshot_id'], 'own')
+            for spoil in (lambda path: path.symlink_to('id_ed25519'), lambda path: None):
+                (config / 'password').unlink()
+                spoil(config / 'password')
+                with self.assertRaisesRegex(RuntimeError, 'Missing or unexpected backup configuration: password'):
+                    module.Backup(home, backup.settings)
 
     def test_settings_rendered_for_another_home_are_refused(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -244,6 +282,30 @@ class RealRepositoryTests(unittest.TestCase):
     def stored(self):
         return {snapshot['id'] for snapshot in self.backup.json('snapshots', '--json')}
 
+    def misbehaving(self, script):
+        """A client whose restic is a shell script; the real one is /usr/bin/restic."""
+        path = Path(self.temporary.name) / 'misbehaving-restic'
+        path.write_text(f'#!/bin/sh\n{script}\nexec /usr/bin/restic "$@"\n')
+        path.chmod(0o700)
+        backup = self.pinned()
+        backup.command = [str(path)]
+        return backup
+
+    def restic_home(self, mode, **environment):
+        """The command as the units run it, with a setting of another repository in its environment."""
+        return subprocess.run(
+            ['/usr/bin/python3', str(PATH), mode],
+            env={
+                'HOME': str(self.home),
+                'PATH': '/usr/bin',
+                'RESTIC_PASSWORD_COMMAND': '/usr/bin/false',
+                **environment,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
     def lock_a_folder(self):
         folder = self.home / 'Projects/closed'
         folder.mkdir()
@@ -262,6 +324,101 @@ class RealRepositoryTests(unittest.TestCase):
         self.assertEqual(self.client(repository_id='0' * 64).repository(allow_unpinned=True), repo_id)
         with self.assertRaisesRegex(RuntimeError, 'already exists'):
             self.backup.init()
+        with self.assertRaisesRegex(RuntimeError, 'already name a repository'):
+            self.pinned().init()
+
+    def test_a_new_repository_is_made_and_its_identity_shown(self):
+        backup = self.client(repository=str(Path(self.temporary.name) / 'new'))
+        with redirect_stdout(io.StringIO()) as printed:
+            backup.init()
+        self.assertEqual(json.loads(printed.getvalue())['repository_id'], backup.repository(allow_unpinned=True))
+
+    def test_a_backup_that_fails_or_restores_something_else_is_not_verified(self):
+        marker = self.backup.state / 'marker'
+        for script, message in {
+            '[ "$1" = backup ] && { /usr/bin/restic "$@"; exit 1; }': 'did not complete cleanly .exit 1.',
+            f'[ "$1 $3" = "dump {marker}" ] && {{ echo other; exit; }}': 'does not match its recorded content',
+            f'[ "$1" = dump ] && [ "$3" != "{marker}" ] && {{ echo other; exit; }}': 'differs from the unchanged file',
+        }.items():
+            with self.subTest(message):
+                backup = self.misbehaving(script)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    backup.attempt()
+                self.assertFalse(backup.receipt.exists())
+                self.assertRegex(json.loads(backup.unverified.read_text())['error'], message)
+
+    def test_another_repository_gets_no_backup_and_the_attempt_is_on_record_from_its_start(self):
+        backup = self.client(repository_id='f' * 64)
+        with self.assertRaisesRegex(RuntimeError, 'identity differs'):
+            backup.attempt()
+        self.assertEqual(self.stored(), set())
+        backup = self.misbehaving(
+            'grep -q \'"error": null\' "$HOME/.local/state/shaffy/home-backup/unverified.json"; exit 7$?'
+        )
+        backup.env['HOME'] = str(self.home)
+        with self.assertRaises(subprocess.CalledProcessError):
+            backup.attempt()
+        self.assertEqual(json.loads(backup.unverified.read_text())['error'], 'restic stopped with exit status 70')
+
+    def test_only_an_exact_snapshot_of_this_home_is_verified(self):
+        [other] = self.older('2026-03-02 01:15:00', host='old-laptop')
+        with self.assertRaisesRegex(RuntimeError, 'full, exact snapshot ID'):
+            self.backup.verify('latest', [])
+        with self.assertRaisesRegex(RuntimeError, 'outside this home'):
+            self.backup.verify(other, [])
+        foreign = [{'id': other, 'hostname': 'old-laptop'}]
+        with (
+            mock.patch.object(self.backup, 'json', return_value=foreign),
+            self.assertRaisesRegex(RuntimeError, 'outside this home'),
+        ):
+            self.backup.snapshots()
+
+    def test_three_unchanged_files_are_sampled_past_the_ones_that_cannot_be(self):
+        folder = self.home / 'Documenten'
+        good = [folder / f'good-{number}' for number in range(4)]
+        names = ['empty', 'large', 'recent', 'moving', 'gone', 'unsaved']
+        empty, large, recent, moving, gone, unsaved = (folder / name for name in names)
+        for path in (*good, recent, moving, gone):
+            path.write_text(path.name)
+        empty.touch()
+        large.write_text('x' * 100)
+        for path in (*good, empty, large, moving, gone):
+            os.utime(path, ns=(10**9, 10**9))
+        [snapshot] = self.older('2026-03-02 01:15:00')
+        gone.unlink()
+        unsaved.write_text('unsaved')
+        os.utime(unsaved, ns=(10**9, 10**9))
+        walk = [None, gone, empty, large, recent, unsaved, moving, good[0], good[0], *good[1:], None]
+        read = module.sha256
+
+        def reading(path):
+            if path == moving:
+                moving.write_text('moved on')
+            return read(path)
+
+        with (
+            mock.patch.object(self.backup, 'candidate', side_effect=walk),
+            mock.patch.object(module, 'SAMPLE_LIMIT', 99),
+            mock.patch.object(module, 'sha256', reading),
+        ):
+            samples = self.backup.random_samples(snapshot, 10**9)
+        self.assertEqual([sample['path'] for sample in samples], [str(path) for path in good[:3]])
+
+    def test_no_sample_comes_from_a_link_a_hidden_or_an_excluded_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            for name in ('.hidden', 'excluded-file', 'excluded/file'):
+                (home / name).parent.mkdir(exist_ok=True)
+                (home / name).touch()
+            (home / 'link').symlink_to(PATH)
+            (home / 'linked-folder').symlink_to(ROOT)
+            os.mkfifo(home / 'pipe')
+            excluded = [home / 'excluded-file', home / 'excluded']
+            with mock.patch.object(self.backup, 'home', home):
+                self.assertEqual({self.backup.candidate(excluded) for _ in range(50)}, {None})
+                (home / 'pipe').unlink()
+                (home / 'file').touch()
+                self.assertEqual(self.backup.candidate(excluded), home / 'file')
 
     def test_backup_is_verified_by_marker_and_random_unchanged_files(self):
         backup = self.pinned()
@@ -312,7 +469,9 @@ class RealRepositoryTests(unittest.TestCase):
         backup.backup()
         backup.retention()
         self.assertIn(dropped, self.stored())  # the plan alone removes nothing
-        backup.retention(apply=True)
+        with mock.patch.object(backup, 'run', wraps=backup.run) as run:
+            backup.retention(apply=True)
+        self.assertEqual(run.call_args.args, ('check',))
         self.assertEqual(self.stored(), {*others, kept, oldest, backup.last_receipt()['snapshot_id']})
 
     def test_each_guard_of_the_maintenance_stops_it_before_anything_is_removed(self):
@@ -411,22 +570,12 @@ class RealRepositoryTests(unittest.TestCase):
 
     def test_the_command_records_a_failure_and_ends_an_incomplete_run_with_the_status_the_unit_stops_at(self):
         (self.config / 'backup.json').write_text(json.dumps({**self.settings, 'repository_id': 'f' * 64}))
-
-        def restic_home(mode):
-            return subprocess.run(
-                ['/usr/bin/python3', str(PATH), mode],
-                env={'HOME': str(self.home), 'PATH': '/usr/bin'},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-
-        failed = restic_home('backup')  # as when the server is away: before anything is backed up
+        failed = self.restic_home('backup')  # as when the server is away: before anything is backed up
         self.assertEqual(failed.returncode, 1, failed.stderr)
         self.assertIn('failed: Repository identity differs', '\n'.join(records.report(self.backup.state, True)))
         (self.config / 'backup.json').write_text(json.dumps(self.pinned().settings))
         folder = self.lock_a_folder()
-        incomplete = restic_home('backup')
+        incomplete = self.restic_home('backup')
         self.assertEqual(incomplete.returncode, module.EXIT_INCOMPLETE, incomplete.stderr)
         self.assertIn(str(folder), incomplete.stderr)
         self.assertFalse(self.backup.receipt.exists())
@@ -434,9 +583,50 @@ class RealRepositoryTests(unittest.TestCase):
         unit = (ROOT / 'home/dot_config/systemd/user/restic-home-backup.service').read_text()
         self.assertIn(f'\nRestartPreventExitStatus={module.EXIT_INCOMPLETE}\n', unit)
         folder.chmod(0o700)
-        self.assertEqual(restic_home('backup').returncode, 0)
+        self.assertEqual(self.restic_home('backup').returncode, 0)
         self.assertEqual(len(records.report(self.backup.state, True)), 1)
-        self.assertEqual(restic_home('maintenance').returncode, 0)
+        self.assertEqual(self.restic_home('maintenance').returncode, 0)
+
+    def test_each_mode_of_the_command_does_what_its_name_says(self):
+        [other] = self.older('2026-03-02 01:15:00', host='old-laptop')
+        self.older('2026-02-02 01:15:00', '2026-03-02 01:15:00', '2026-03-02 02:15:00')
+        (self.config / 'backup.json').write_text(json.dumps(self.pinned().settings))
+
+        def shown(mode):
+            done = self.restic_home(mode)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout
+
+        self.assertNotEqual(self.restic_home('status').returncode, 0)
+        before = self.stored()
+        self.assertGreater(json.loads(shown('dry-run'))['files'], 0)
+        self.assertEqual((self.stored(), self.backup.receipt.exists()), (before, False))
+        shown('backup')
+        receipt = self.backup.last_receipt()
+        self.assertEqual(json.loads(shown('status')), {k: v for k, v in receipt.items() if k != 'samples'})
+        inspected = json.loads(shown('inspect'))
+        self.assertTrue(inspected['matches_settings'])
+        self.assertEqual({s['id'] for s in inspected['snapshots']}, self.stored())
+        self.assertEqual({s['id'] for s in json.loads(shown('snapshots'))}, self.stored() - {other})
+        self.assertEqual(json.loads(shown('retention-plan'))['snapshots_to_remove'], 1)
+        self.assertEqual(len(self.stored()), len(before) + 1)
+        self.assertEqual(json.loads(shown('verify'))['verified_samples'], len(receipt['samples']))
+        self.assertIn('no errors were found', shown('check'))
+        self.assertIn('already name a repository', self.restic_home('init').stderr)
+        written = [*self.backup.state.iterdir(), *self.backup.cache.glob('backup.*')]
+        self.assertEqual({stat.S_IMODE(path.stat().st_mode) for path in written}, {0o600})
+        [pack, *_] = (Path(self.temporary.name) / 'repository/data').glob('*/*')
+        pack.chmod(0o600)
+        pack.write_bytes(pack.read_bytes()[:-1] + b'x')
+        self.assertNotEqual(self.restic_home('check').returncode, 0)
+
+    def test_a_second_operation_waits_as_long_as_its_unit_allows(self):
+        (self.config / 'backup.json').write_text(json.dumps(self.pinned().settings))
+        with (self.backup.cache / 'operation.lock').open('a') as lock:
+            module.fcntl.flock(lock, module.fcntl.LOCK_EX)
+            refused = self.restic_home('backup')
+        self.assertIn('Another home-backup operation is running', refused.stderr)
+        self.assertEqual(self.stored(), set())
 
 
 if __name__ == '__main__':
