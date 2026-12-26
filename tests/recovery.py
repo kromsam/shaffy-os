@@ -51,7 +51,8 @@ class Machine:
     def __init__(self, folder):
         self.folder = Path(folder)
         self.root, self.homes, self.kept = (self.folder / name for name in ('root', 'home', 'snapshots'))
-        for path in (self.root / 'etc', self.homes, self.kept):
+        self.managers = self.folder / 'managers'  # what each user's running systemd has loaded and started
+        for path in (self.root / 'etc', self.homes, self.kept, self.managers):
             path.mkdir(parents=True)
         self.checkout = {'sha256': 'first', 'head': None, 'dirty': False}
         for user in USERS:
@@ -92,12 +93,12 @@ class Machine:
     def save(self):
         """The whole machine as it is; `restore` puts it back."""
         held = self.folder / f'held-{len(list(self.folder.glob("held-*")))}'
-        for path in (self.root, self.homes, self.kept):
+        for path in (self.root, self.homes, self.kept, self.managers):
             shutil.copytree(path, held / path.name, symlinks=True)
         return held
 
     def restore(self, held):
-        for path in (self.root, self.homes, self.kept):
+        for path in (self.root, self.homes, self.kept, self.managers):
             shutil.rmtree(path)
             shutil.copytree(held / path.name, path, symlinks=True)
 
@@ -105,6 +106,20 @@ class Machine:
         target = {'root': self.root, 'home': self.homes}[snapshot.name.partition('-')[2]]
         shutil.rmtree(target)
         shutil.copytree(snapshot, target, symlinks=True)
+        for user in USERS:  # the restart that follows loads the unit files as they are now
+            self.load_units(user)
+
+    # -- the user manager ----------------------------------------------------
+    def units(self, user):
+        folder = self.homes / user / '.config/systemd/user'
+        return sorted([str(p.relative_to(folder)), os.readlink(p)] for p in folder.rglob('*') if p.is_symlink())
+
+    def manager(self, user):
+        path = self.managers / user
+        return json.loads(path.read_text()) if path.exists() else {'loaded': [], 'started': []}
+
+    def load_units(self, user, started=()):
+        (self.managers / user).write_text(json.dumps({'loaded': self.units(user), 'started': list(started)}))
 
     # -- the records ---------------------------------------------------------
     def state(self, user):
@@ -239,6 +254,11 @@ class Machine:
         def chezmoi(name):
             return _Chezmoi(name, home, self.state(user), load, fail)
 
+        def start_units(wrapper, units, _original=apply.HomeApply._start_units):
+            if units or wrapper.units_changed:
+                self.load_units(user, units)
+            _original(wrapper, units)
+
         catalogue = {'demo': {'scope': 'home', 'activation': [SERVICE, AUTOSTART]}}
         for target, value in {
             'os.fsync': lambda descriptor: None,
@@ -260,6 +280,7 @@ class Machine:
             'shaffy.desktop_key.problems': list,
             'shaffy.desktop_key.build': lambda checkout: key,
             'shaffy.apply.HomeApply._shaffy_pass': lambda *_: chezmoi('shaffy'),
+            'shaffy.apply.HomeApply._start_units': start_units,
             'shaffy.bootstrap.problems': lambda *_, **__: [],
             'shaffy.system.SystemApply._run_play': lambda wrapper, *play: self._play(user, fail, *play),
             'shaffy.cli._profiles_status': list,
@@ -353,6 +374,8 @@ class Machine:
             path = (self.root if of_system else self.homes) / part
             assert path.exists() and path.read_text() == settings['value'], f'{op} is complete without {part}\n{told}'
         if not of_system:
+            loaded = self.manager(user)['loaded']
+            assert loaded == self.units(user), f'{op} is complete, systemd still has the units {loaded}\n{told}'
             entry = self.ledger(user).get('demo') or {'state': None}
             assert not entry.get('transition'), f'{op} is complete, the ledger is not\n{told}'
             if settings.get('integration') in ('managed', 'disabled') and entry['state']:

@@ -166,6 +166,17 @@ class HomeApply:
     def _events(self, op):
         return [e for e in self.records.events() if e.get('op') == op]
 
+    def _units_owed(self):
+        """Whether a stopped operation wrote user unit files that the user manager has not loaded since.
+        `phase-done` follows the reload; a start that does not say what it changed came from an earlier release."""
+        owed = False
+        for event in self.records.events():
+            if event['event'] in ('phase-start', 'resume-start') and event.get('scope') != 'system':
+                owed = owed or event.get('units', True)
+            elif event['event'] == 'phase-done':
+                owed = False
+        return owed
+
     def _captured(self, pending):
         supplement = Path(pending['capture']) / 'supplement'
         return supplement if supplement.exists() else None
@@ -381,7 +392,8 @@ class HomeApply:
                 raise ApplyError('preflight failed; nothing was changed:\n  ' + '\n  '.join(problems))
             changing = record['pending'].pop('_changing')
             transitions = record['pending'].pop('_transitions')
-            self.units_changed = any(relative.startswith(UNITS) for _, relative in changing)
+            changes_units = any(relative.startswith(UNITS) for _, relative in changing)
+            self.units_changed = changes_units or self._units_owed()
             pre = self.prerequisites.snapshot('pre', f'shaffy {op} home')
             copies = self._copy_before(op, changing, 'before')
             self.records.append(
@@ -391,6 +403,7 @@ class HomeApply:
                 pre_snapshot=pre,
                 copies=str(copies),
                 changing=len(changing),
+                units=changes_units,
                 passes=[chezmoi.name for chezmoi in self.passes],
             )
             _fault('after-phase-start', self.prerequisites)
@@ -425,6 +438,7 @@ class HomeApply:
                 record['last_completed_op'] = op
                 self.records.write(record)
                 self.out(f'Operation {op} had finished; its completion is now recorded.')
+                self._reload_session()
                 return 0
             if 'phase-start' not in events:
                 self.records.append(op, 'abandoned', reason='nothing had been written')
@@ -452,7 +466,8 @@ class HomeApply:
                 )
             changing = pending.pop('_changing')
             transitions = pending.pop('_transitions')
-            self.units_changed = any(relative.startswith(UNITS) for _, relative in changing)
+            changes_units = any(relative.startswith(UNITS) for _, relative in changing)
+            self.units_changed = changes_units or self._units_owed()
             # A resume that stopped while it copied left a folder that no event names; keep it and use the next.
             attempt = len(list((Path(self.state) / 'runs' / op).glob('before-resume-*'))) + 1
             pre = self.prerequisites.snapshot('pre', f'shaffy {op} home resume {attempt}')
@@ -463,6 +478,7 @@ class HomeApply:
                 pre_snapshot=pre,
                 copies=str(copies),
                 changing=len(changing),
+                units=changes_units,
                 passes=[chezmoi.name for chezmoi in self.passes],
             )
             return self._write(record, pre, copies, len(changing), transitions, resumed=True)
@@ -608,6 +624,7 @@ class HomeApply:
                 'recorded as complete; run ./bin/shaffy apply --resume to finish it with '
                 'the current checkout'
             )
+        self._start_units(ledger.units_to_start(owned, op))  # before phase-done: a resume repeats it
         self.records.append(op, 'phase-done', phase='home', post_snapshot=post)
         record['pending'] = None
         record['last_completed_op'] = op
@@ -628,7 +645,6 @@ class HomeApply:
             )
         for name, reason in sorted(self.deferred.items()):
             self.out(f'Integration {name} waits: {reason}.')
-        self._start_units(ledger.units_to_start(owned, settled))
         self._reload_session()
         return 0
 
