@@ -4,7 +4,8 @@
 __tailnet_stub: /run/systemd/resolve/stub-resolv.conf
 __tailnet_dns_reload: >-
   {{ __tailnet_dns_pending['stat']['exists']
-     or (__tailnet_resolver['stat']['lnk_target'] | default('')) != __tailnet_stub }}
+     or (['/etc', __tailnet_resolver['stat']['lnk_target'] | default('')] | path_join | normpath)
+     != __tailnet_stub }}
 # The same for the unit with the rule that keeps directly connected networks direct.
 __tailnet_rule_restart: >-
   {{ __tailnet_rule_pending['stat']['exists']

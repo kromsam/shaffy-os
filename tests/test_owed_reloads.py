@@ -6,6 +6,7 @@ what a stop there leaves. The role runs again in every copy that has a changed f
 resume that finds the files already right and skips the reload leaves the two different.
 """
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -74,8 +75,12 @@ match [Path(sys.argv[0]).name, *sys.argv[1:]]:
                     writes_resolver.touch()
             print('changed')
     case ['nmcli', 'general', 'reload', 'dns-full']:
+        if (rig / 'networkmanager-fails').exists():
+            sys.exit('NetworkManager does not answer')
         load('networkmanager-dns', rig / 'none')
         (loaded / 'networkmanager-dns').write_text(os.path.realpath(rig / 'etc/resolv.conf'))
+    case ['ps', '-o', 'ppid=,comm=', '-p', _]:  # of the shell that asks, and of what started the apply
+        print('1', (rig / 'started-by').read_text() if (rig / 'started-by').exists() else 'sshd-session')
     case ['tailscale', 'status', '--json']:
         print('{}')
     case ['tailscale', 'debug', 'prefs']:
@@ -136,38 +141,49 @@ class OwedReloadTests(unittest.TestCase):
         self.bin.mkdir()
         (self.bin / 'systemd').write_text(FAKES)
         (self.bin / 'systemd').chmod(0o755)
-        for name in ('nmcli', 'tailscale', 'systemd-hwdb', 'udevadm'):
+        for name in ('nmcli', 'tailscale', 'systemd-hwdb', 'udevadm', 'ps'):
             (self.bin / name).symlink_to('systemd')
 
     def write_role(self, role):
         """The role, with a copy of its tree after every task that changes something when `stops` is set."""
         target = self.root / 'roles' / role
         shutil.copytree(ROOT / 'roles' / role, target, ignore=shutil.ignore_patterns('meta'))
+        steps = self.steps(production_tasks(role), itertools.count())
+        (target / 'tasks/main.yml').write_text(yaml.safe_dump(steps))
+
+    def steps(self, tasks, numbers):
+        """TASKS with the rig's paths and programs, and after each that changed something a copy of the rig."""
         steps = []
-        for number, task in enumerate(production_tasks(role)):
+        for task in tasks:
             step = rehomed(task)
+            if 'block' in step:
+                steps.append(
+                    step | {part: self.steps(step[part], numbers) for part in ('block', 'always') if part in step}
+                )
+                continue
             service = step.pop('ansible.builtin.systemd_service', None)
             if service:
                 step['ansible.builtin.command'] = {'argv': [str(self.bin / 'systemd'), json.dumps(service)]}
                 step['register'] = '__step'
                 step['changed_when'] = "'changed' in __step['stdout']"
-            if 'ansible.builtin.assert' in step:  # what the machine must have is not the subject here
+            # What the machine must have is not the subject here, but the session it is changed from is.
+            if 'ansible.builtin.assert' in step and '__tailnet_ancestors' not in str(step):
                 continue
             steps.append(step)
             if step.keys() & {'ansible.builtin.stat', 'ansible.builtin.meta'} or step.get('changed_when') is False:
                 continue
             step.setdefault('register', '__step')
             name = re.sub(r'\W+', '-', task['name'].lower())
-            copy = f'{{{{ stops }}}}/{number:02}-{name}'
+            copy = f'{{{{ stops }}}}/{next(numbers):02}-{name}'
             steps.append(
                 {
                     'ansible.builtin.command': {'argv': ['cp', '-a', '{{ rig }}', copy]},
                     'when': ["stops != ''", f"{step['register']}['changed']"],
                 }
             )
-        (target / 'tasks/main.yml').write_text(yaml.safe_dump(steps))
+        return steps
 
-    def play(self, role, shaffy, rigs, stops=''):
+    def play(self, role, shaffy, rigs, stops='', fails=False):
         inventory = {
             'all': {
                 'vars': {'ansible_connection': 'local', 'ansible_python_interpreter': '/usr/bin/python3'},
@@ -188,7 +204,7 @@ class OwedReloadTests(unittest.TestCase):
         )
         env |= {'ANSIBLE_ROLES_PATH': str(self.root / 'roles'), 'ANSIBLE_PIPELINING': '1'}
         played = subprocess.run(command, env=env, cwd=ROOT, capture_output=True, text=True, timeout=600, check=False)
-        self.assertEqual(played.returncode, 0, played.stdout[-3000:] + played.stderr)
+        self.assertEqual(played.returncode != 0, fails, played.stdout[-3000:] + played.stderr)
         return played.stdout
 
     def assert_every_stop_is_recovered(self, role, shaffy, before, in_effect):
@@ -226,6 +242,14 @@ class OwedReloadTests(unittest.TestCase):
     def file(self, rig, name, text):
         (rig / name).parent.mkdir(parents=True, exist_ok=True)
         (rig / name).write_text(text)
+
+    def tailnet(self):
+        """A rig with a plain resolver file."""
+        rig = self.root / 'whole'
+        for folder in (rig / 'var/lib/shaffy', rig / 'etc/systemd/system', rig / 'loaded'):
+            folder.mkdir(parents=True)
+        self.file(rig, 'etc/resolv.conf', 'nameserver 192.0.2.1\n')
+        return rig
 
     def loaded(self, rig, name):
         path = rig / 'loaded' / name
@@ -290,6 +314,41 @@ class OwedReloadTests(unittest.TestCase):
                 (os.path.realpath(STUB), os.path.realpath(STUB), rule),
             ),
         )
+
+    def test_a_failed_dns_reload_leaves_tailscale_running_and_is_done_by_the_next_apply(self):
+        self.write_role('tailnet')
+        rig = self.tailnet()
+        self.file(rig, 'networkmanager-fails', '')
+        shaffy = {'settings': {'tailnet': {}}}
+        self.play('tailnet', shaffy, [rig], fails=True)
+        self.assertTrue((rig / 'loaded/running/tailscaled.service').exists())
+        self.assertTrue((rig / 'var/lib/shaffy/tailnet/dns-reload-pending').exists())
+        (rig / 'networkmanager-fails').unlink()
+        self.play('tailnet', shaffy, [rig])
+        self.assertEqual(self.loaded(rig, 'tailscale-dns'), os.path.realpath(STUB))
+        self.assertEqual(list(rig.rglob('*-pending')), [])
+
+    def test_an_apply_over_tailscale_ssh_does_not_stop_the_daemon_that_carries_it(self):
+        self.write_role('tailnet')
+        rig = self.tailnet()
+        self.file(rig, 'started-by', 'tailscaled')
+        shaffy = {'settings': {'tailnet': {}}}
+        self.assertIn('runs in a Tailscale SSH session', self.play('tailnet', shaffy, [rig], fails=True))
+        self.assertEqual((rig / 'etc/resolv.conf').read_text(), 'nameserver 192.0.2.1\n')
+        self.assertTrue((rig / 'loaded/running/tailscaled.service').exists())
+        (rig / 'started-by').unlink()
+        self.play('tailnet', shaffy, [rig])
+        self.file(rig, 'started-by', 'tailscaled')
+        self.play('tailnet', shaffy, [rig])  # with the resolver in place, that session can apply too
+
+    def test_a_relative_link_to_the_stub_is_right_as_it_is(self):
+        self.write_role('tailnet')
+        rig = self.tailnet()
+        (rig / 'etc/resolv.conf').unlink()
+        (rig / 'etc/resolv.conf').symlink_to('..' + STUB)
+        self.play('tailnet', {'settings': {'tailnet': {}}}, [rig])
+        self.assertEqual(os.readlink(rig / 'etc/resolv.conf'), '..' + STUB)
+        self.assertEqual(self.loaded(rig, 'networkmanager-dns'), '')
 
 
 if __name__ == '__main__':

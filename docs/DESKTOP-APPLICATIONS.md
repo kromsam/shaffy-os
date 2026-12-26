@@ -329,11 +329,13 @@ stub: it keeps the original `/etc/resolv.conf`, when that is a regular file, as
 `/var/lib/shaffy/tailnet/resolv.conf.before`, stops `tailscaled`, links
 `/etc/resolv.conf` to `/run/systemd/resolve/stub-resolv.conf`, reloads DNS
 without disconnecting Wi-Fi and starts `tailscaled` again, which then detects the
-resolver. The Tailnet is out of reach for those seconds. An apply stopped before
-that leaves a record of it in `/var/lib/shaffy/tailnet`, and the next one
-does it even when the link is already right. Finally the role accepts the
-Tailnet's DNS settings and subnet routes. No exit node is selected; Internet
-traffic stays direct. See
+resolver. The Tailnet is out of reach for those seconds; `tailscaled` starts
+again when a step fails as well. An apply in a Tailscale SSH session is refused
+before that, because the session would end with `tailscaled`: run it at the
+machine, over ordinary SSH or in tmux. An apply stopped before the end leaves a
+record of it in `/var/lib/shaffy/tailnet`, and the next one does it even when
+the link is already right. Finally the role accepts the Tailnet's DNS settings
+and subnet routes. No exit node is selected; Internet traffic stays direct. See
 [Tailscale's Linux DNS documentation](https://tailscale.com/docs/reference/linux-dns).
 
 Tailscale looks up accepted subnet routes before the main routing table, so a
