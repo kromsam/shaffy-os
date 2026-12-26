@@ -12,8 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class BridgeModifierTests(unittest.TestCase):
     def test_bridge_modifier_sets_the_paths_and_keeps_the_rest(self):
+        # yabridgectl writes a second folder, and a folder's name may hold a bracket, over several lines.
+        for folders in ('[]', "['/one']", "[\n    '/one [x]',\n    '/two',\n]", "[\n    \"/it's ]\",\n    '/two',\n]"):
+            with self.subTest(folders):
+                self.check_modifier(folders)
+
+    def check_modifier(self, folders):
         source = (
-            'plugin_dirs=[]\nvst2_location="inline"\n[last_known_config]\nwine_version="kept"\nyabridge_host_hash=123\n'
+            f'plugin_dirs = {folders}\n'
+            'vst2_location="inline"\n[last_known_config]\nwine_version="kept"\nyabridge_host_hash=123\n'
         )
         with tempfile.TemporaryDirectory() as directory:
             # Rendered for a synthetic home, as chezmoi does before running a modify_ script.

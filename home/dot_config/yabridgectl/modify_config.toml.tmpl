@@ -8,8 +8,10 @@ values = {
     'plugin_dirs': "['" + {{ printf "%s/.wine/drive_c/Program Files/VSTPlugins" .chezmoi.homeDir | toJson }} + "']",
     'yabridge_home': "'" + {{ printf "%s/.local/share/yabridge" .chezmoi.homeDir | toJson }} + "'",
 }
+# yabridgectl writes a second plugin folder over several lines, so an array ends at its bracket.
+ARRAY = r'''\[(?:'[^'\n]*'|"(?:\\.|[^"\\\n])*"|[^\]'"])*\]'''
 for key, value in values.items():
-    text, count = re.subn(r'^' + key + r'\s*=.*$', key + ' = ' + value, text, flags=re.M)
+    text, count = re.subn(r'^' + key + r'\s*=\s*(?:' + ARRAY + r'|.*)$', key + ' = ' + value, text, flags=re.M)
     if not count:
         text = key + ' = ' + value + '\n' + text
 sys.stdout.write(text)

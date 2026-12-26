@@ -40,7 +40,9 @@ def merge_tables(text, namespace, entries):
             # them behind and adding blank lines on every rewrite.
             end = re.search(r'(?m)^[ \t]*\[', result[match.end() :])
             stop = match.end() + end.start() if end else len(result)
-            result = result[: match.start()] + result[stop:]
+            # The comments right above that header are about what follows, not about this table.
+            above = re.search(r'(?m)(?:^[ \t]*(?:#.*)?(?:\n|\Z))*\Z', result[match.end() : stop])[0]
+            result = result[: match.start()] + above.lstrip('\n') + result[stop:]
         if name in tomllib.loads(result).get(namespace, {}):
             kind = 'MCP' if namespace == 'mcp_servers' else namespace
             raise ValueError(f'Review the existing inline {kind} entry for {name}')
@@ -62,14 +64,14 @@ def merge_tables(text, namespace, entries):
 
 
 def toml_key(key):
-    return key if re.fullmatch(r'[A-Za-z0-9_-]+', key) else json.dumps(key)
+    return key if re.fullmatch(r'[A-Za-z0-9_-]+', key) else json.dumps(key, ensure_ascii=False)
 
 
 def toml_table(header, values):
     text = f'[{header}]\n'
     for key, value in values.items():
         if not isinstance(value, dict):
-            text += f'{toml_key(key)} = {json.dumps(value)}\n'
+            text += f'{toml_key(key)} = {json.dumps(value, ensure_ascii=False)}\n'
     for key, value in values.items():
         if isinstance(value, dict):
             text += '\n' + toml_table(f'{header}.{toml_key(key)}', value)
@@ -107,6 +109,13 @@ MCP_ENTRY = {
 }
 
 
+def json_text(value):
+    """The JSON of a client's file. Half an emoji, which JavaScript leaves when it cuts a string there
+    and writes as an escape, stays that escape: UTF-8 cannot hold it."""
+    text = json.dumps(value, indent=2, ensure_ascii=False) + '\n'
+    return re.sub('[\ud800-\udfff]', lambda half: f'\\u{ord(half[0]):04x}', text)
+
+
 def merge_mcp_json(text, servers, client='claude-code'):
     result = json.loads(text) if text.strip() else {}
     original = copy.deepcopy(result)
@@ -122,7 +131,7 @@ def merge_mcp_json(text, servers, client='claude-code'):
         return text
     # A modifier may be rendering a new file. Empty TOML is valid; empty JSON
     # is not, even when every requested server is disabled.
-    return json.dumps(result, indent=2, ensure_ascii=False) + '\n'
+    return json_text(result)
 
 
 def supplement_hooks(checkout, codex=False):
@@ -171,7 +180,7 @@ def merge_codex_hooks(text, hooks):
     merge_hooks(result, hooks)
     if result == original:
         return text
-    return json.dumps(result, indent=2, ensure_ascii=False) + '\n'
+    return json_text(result)
 
 
 def claude_plugins(extra=None):
@@ -192,7 +201,7 @@ def merge_claude_settings(text, pstack, hooks=None, plugins=None):
     merge_hooks(result, hooks or {})
     if result == original and text.strip():
         return text
-    return json.dumps(result, indent=2, ensure_ascii=False) + '\n'
+    return json_text(result)
 
 
 def mcp_servers(servers, client):

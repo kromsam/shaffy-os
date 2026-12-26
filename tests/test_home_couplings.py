@@ -59,6 +59,13 @@ class ClaudeMergeTests(unittest.TestCase):
         )
         self.assertEqual(merge['merge_mcp_json'](output, servers, 'antigravity'), output)
 
+    def test_a_string_an_application_cut_through_an_emoji_can_be_written_back(self):
+        # JavaScript writes the half that is left as an escape, and UTF-8 has no other form for it.
+        text = '{"lastPrompt": "h\u00e9 \\ud83d"}'
+        output = merge['merge_mcp_json'](text, {'zotero': {'command': 'z', 'args': []}})
+        self.assertIn('"lastPrompt": "h\u00e9 \\ud83d"'.encode(), output.encode())
+        self.assertEqual(json.loads(output)['lastPrompt'], json.loads(text)['lastPrompt'])
+
 
 class CodexMergeTests(unittest.TestCase):
     def test_repeated_rewrites_do_not_add_blank_lines(self):
@@ -80,6 +87,21 @@ class CodexMergeTests(unittest.TestCase):
         self.assertEqual(outputs[0], outputs[1])
         self.assertEqual(outputs[1], outputs[2])
         self.assertNotIn('\n\n\n', outputs[0])
+
+    def test_a_comment_above_the_next_table_survives_a_rewrite(self):
+        text = (
+            '[mcp_servers.zotero]\ncommand = "old"\n\n# Off: this machine is offline.\n\n# Ask first.\n'
+            '[tools]\nweb = false\n\n[mcp_servers.gbrain]\ncommand = "old"\n# The last line.\n'
+        )
+        servers = {name: {'command': 'new', 'args': []} for name in ('zotero', 'gbrain')}
+        output = merge['merge_codex'](text, servers)
+        kept = '# Off: this machine is offline.\n\n# Ask first.\n[tools]\nweb = false\n\n# The last line.\n\n'
+        self.assertEqual(output.partition('[mcp_servers.')[0], kept)
+        self.assertEqual(tomllib.loads(output), {'mcp_servers': servers, 'tools': {'web': False}})
+
+    def test_a_value_may_hold_an_emoji(self):
+        servers = {'zotero': {'command': 'z', 'args': ['\U0001f4da caf\u00e9'], 'env': {'NAME': '\U0001f4da'}}}
+        self.assertEqual(tomllib.loads(merge['merge_codex']('', servers))['mcp_servers'], servers)
 
 
 class CheckoutPathTests(unittest.TestCase):
