@@ -671,7 +671,8 @@ and the binding stays. A bound supplement that is missing or invalid makes every
 command fail; nothing falls back to the defaults. When an earlier system apply
 left a root record that the user record does not know, for example after the
 home was restored, `supplement attach --supplement PATH --adopt-system-record`
-(or `--none --adopt-system-record`) recognises it (see
+(or `--none --adopt-system-record`) recognises it. Add `--new-id` when that
+record was made with another supplement than the one you want now (see
 [the architecture](ARCHITECTURE.md#selection-and-binding)).
 
 ## What an apply captures
