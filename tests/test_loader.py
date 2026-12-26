@@ -536,6 +536,40 @@ class PackageTests(LoaderCase):
         packages = load(checkout, home=self.home, supplement=path)['shaffy']['packages']
         self.assertEqual(packages['remove'], ['example-old', 'example-retired'])
 
+    def test_an_extra_package_outranks_a_public_retirement(self):
+        from shaffy.packages import resolve
+
+        groups = {'one': {'packages': ['probe'], 'aur': [], 'required': []}}
+        packages, problems, _ = resolve(groups, ['old', 'older'], {'packages': {'extra': ['old']}})
+        self.assertEqual((packages['extra'], packages['remove'], problems), (['old'], ['older'], []))
+
+    def test_a_malformed_or_unsafe_catalogue_is_reported_and_retires_nothing(self):
+        from shaffy.loader import parse
+        from shaffy.packages import load_groups
+
+        directory = self.tmp / 'checkout/defaults/packages'
+        directory.mkdir(parents=True)
+        good = 'packages: [probe]\nrequired: [probe]\n'
+        self.assertEqual(load_groups(self.tmp / 'checkout', parse), ({}, [], []))
+        for one, retired, message, kept in (
+            (good, 'retired: [sudo]\n', 'sudo is needed by Shaffy OS itself', ['sudo']),
+            (good, 'retired: [old, old]\n', 'retired lists a package twice', []),
+            (good, 'retired: [--noconfirm]\n', 'retired must be a list of package names', []),
+            (good, 'retired: old\n', 'retired must be a list of package names', []),
+            ('packages: [probe]\n', 'retired: []\n', 'one.yml must have `packages` and `required`', []),
+            (good + 'extra: []\n', 'retired: []\n', 'one.yml must have `packages` and `required`', []),
+            ('packages: [-Rns]\nrequired: []\n', 'retired: []\n', 'packages must be a list of package names', []),
+            ('packages: [probe]\nrequired: [1]\n', 'retired: []\n', 'required must be a list of package names', []),
+        ):
+            with self.subTest(one=one, retired=retired):
+                (directory / 'one.yml').write_text(one)
+                (directory / 'retired.yml').write_text(retired)
+                groups, names, problems = load_groups(self.tmp / 'checkout', parse)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(message, problems[0])
+                self.assertEqual(names, kept)
+                self.assertEqual('one' in groups, one == good)
+
     def test_aur_omissions_and_removals_follow_the_same_rules(self):
         packages = self.packages('packages:\n  omit: [ttf-ms-fonts]\n  remove: [ttf-ms-fonts]\n')
         self.assertEqual(packages['aur']['desktop_apps'], [])
