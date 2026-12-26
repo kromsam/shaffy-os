@@ -131,7 +131,9 @@ class PinTests(unittest.TestCase):
             installer['download'](installer['URL'], self.root / 'better-bibtex.xpi')
         self.assertEqual((self.root / 'better-bibtex.xpi').read_bytes(), BETTER_BIBTEX)
         for path in pins.WORKFLOWS:
-            self.assertEqual(text[path].count(f'actions/checkout@{"2" * 40} # v9.1.0'), 2, path)
+            places = old[path].count('actions/checkout@')
+            self.assertGreater(places, 0, path)
+            self.assertEqual(text[path].count(f'actions/checkout@{"2" * 40} # v9.1.0'), places, path)
         for path in (*pins.WORKFLOWS, 'tests/tool-versions.json'):
             self.assertIn(f'cachyos/cachyos@{DIGEST}', text[path])
         self.assertIn('target-version = "py399"', text['ruff.toml'])
