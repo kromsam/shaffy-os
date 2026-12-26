@@ -1,6 +1,6 @@
 ---
 # Every login and keyring prerequisite, checked before the first autologin or PAM write.
-# These tasks only read, and only matter when automatic login is requested.
+# These tasks only read, and only matter when automatic login is requested, but for the last two.
 - name: preflight | Read the Niri session definition
   ansible.builtin.stat:
     path: /usr/share/wayland-sessions/niri.desktop
@@ -109,3 +109,14 @@
     fail_msg: Automatic login needs / on an encrypted device, since nothing else asks for a password
       before the desktop opens. Encrypt the disk, or leave login.autologin unset.
   when: __login_autologin | bool
+
+- name: preflight | Read the installed SDDM service override
+  ansible.builtin.stat:
+    path: /etc/systemd/system/sddm.service.d/20-shaffy-keyring.conf
+    checksum_algorithm: sha256
+  register: __login_installed_override
+
+- name: preflight | Check for a reload that an interrupted apply still owes
+  ansible.builtin.stat:
+    path: /var/lib/shaffy/login-reload-pending
+  register: __login_reload_pending

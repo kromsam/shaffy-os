@@ -72,6 +72,10 @@ ansible-lint checks most of them; `tests/test_ansible_style.py` checks the rest.
 - Every task is named, in the imperative. A task in a file other than
   `main.yml` starts with that file's name: `preflight | Require ...`. Task
   files are named in snake_case.
+- No handlers, and no reload on condition that a task of this run changed something:
+  an apply stopped in between finds the file already right when it resumes. The role
+  records the reload under `/var/lib/shaffy/` before the change and clears the record
+  after the reload, as `roles/power/tasks/configure.yml` does.
 - `changed_when` on every command, and a comment above it that says why no
   module does the job. A file a role ships is a template (`.j2`) or a static
   file under `files/`, and, where the format has comments, starts with a

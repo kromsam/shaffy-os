@@ -1,0 +1,12 @@
+---
+# Whether NetworkManager and Tailscale must detect the resolver again: /etc/resolv.conf is not the
+# stub link yet, or an apply stopped between linking it and the reload.
+__tailnet_stub: /run/systemd/resolve/stub-resolv.conf
+__tailnet_dns_reload: >-
+  {{ __tailnet_dns_pending['stat']['exists']
+     or (__tailnet_resolver['stat']['lnk_target'] | default('')) != __tailnet_stub }}
+# The same for the unit with the rule that keeps directly connected networks direct.
+__tailnet_rule_restart: >-
+  {{ __tailnet_rule_pending['stat']['exists']
+     or (__tailnet_rule_installed['stat']['checksum'] | default(''))
+     != (lookup('ansible.builtin.file', 'shaffy-tailnet-local-networks.service', rstrip=False) | hash('sha256')) }}

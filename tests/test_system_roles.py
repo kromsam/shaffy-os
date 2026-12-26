@@ -76,7 +76,9 @@ class SettingsGatedRoleTests(unittest.TestCase):
         steps = tasks('login')
         gate = next(i for i, task in enumerate(steps) if ends_role_when(task, 'not __login_autologin | bool'))
         before = steps[:gate]
-        self.assertFalse([t['name'] for t in before if 'ansible.builtin.template' in t or 'ansible.builtin.copy' in t])
+        written = [t.get('ansible.builtin.template') or t.get('ansible.builtin.copy') for t in before]
+        # Nothing but the record of an owed reload.
+        self.assertEqual([w['dest'] for w in written if w], ['/var/lib/shaffy/login-reload-pending'])
         vars_ = yaml.safe_load((ROOT / 'roles/login/vars/main.yml').read_text())
         self.assertIn('default(false)', vars_['__login_autologin'])
 

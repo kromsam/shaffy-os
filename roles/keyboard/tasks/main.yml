@@ -1,4 +1,26 @@
 ---
+- name: Read the installed keyboard hardware database
+  ansible.builtin.stat:
+    path: /etc/udev/hwdb.d/90-shaffy-keyboard.hwdb
+    checksum_algorithm: sha256
+  register: __keyboard_installed
+
+- name: Check for a rebuild that an interrupted apply still owes
+  ansible.builtin.stat:
+    path: /var/lib/shaffy/keyboard-rebuild-pending
+  register: __keyboard_rebuild_pending
+
+# Written before the database: a resumed apply must rebuild even if the file is already
+# correct. The system operation has created the root-owned state directory.
+- name: Record a required rebuild before changing the database
+  ansible.builtin.copy:
+    dest: /var/lib/shaffy/keyboard-rebuild-pending
+    content: "Managed by Shaffy OS (the keyboard role); remove only after systemd-hwdb update and udevadm trigger.\n"
+    owner: root
+    group: root
+    mode: "0644"
+  when: __keyboard_rebuild | bool
+
 - name: Create the local hardware database directory
   ansible.builtin.file:
     path: /etc/udev/hwdb.d
@@ -15,15 +37,28 @@
     owner: root
     group: root
     mode: "0644"
-  notify: Rebuild keyboard hardware database
   when: "'keyboard_hwdb' in shaffy['system_overrides']"
 
 - name: Clear it when the supplement names none
   ansible.builtin.file:
     path: /etc/udev/hwdb.d/90-shaffy-keyboard.hwdb
     state: absent
-  notify: Rebuild keyboard hardware database
   when: "'keyboard_hwdb' not in shaffy['system_overrides']"
 
-- name: Apply a changed keyboard database
-  ansible.builtin.meta: flush_handlers
+# No module rebuilds the udev hardware database or triggers udev.
+- name: Rebuild the hardware database
+  ansible.builtin.command:
+    argv: [systemd-hwdb, update]
+  when: __keyboard_rebuild | bool
+  changed_when: true
+
+- name: Apply the rebuilt database to the keyboards
+  ansible.builtin.command:
+    argv: [udevadm, trigger, --action=change, --subsystem-match=input, --settle]
+  when: __keyboard_rebuild | bool
+  changed_when: true
+
+- name: Clear the completed rebuild
+  ansible.builtin.file:
+    path: /var/lib/shaffy/keyboard-rebuild-pending
+    state: absent

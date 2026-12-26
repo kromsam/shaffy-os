@@ -1,0 +1,9 @@
+---
+# Whether the keyboard database must be rebuilt: the installed file differs from the
+# supplement's, or an apply stopped between writing it and the rebuild.
+__keyboard_wanted: >-
+  {{ (shaffy['system_overrides']['keyboard_hwdb'] | hash('sha256'))
+     if 'keyboard_hwdb' in shaffy['system_overrides'] else '' }}
+__keyboard_rebuild: >-
+  {{ __keyboard_rebuild_pending['stat']['exists']
+     or (__keyboard_installed['stat']['checksum'] | default('')) != __keyboard_wanted }}

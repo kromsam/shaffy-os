@@ -103,6 +103,17 @@ for fault in after-pending after-root-pre-snapshots after-root-pending after-roo
   }
 done
 
+# The roles that owe a reload, stopped and resumed with stand-ins for the services they reload.
+set +e
+output=$(run python3 -m unittest -v tests/test_owed_reloads.py 2>&1)
+code=$?
+set -e
+echo "RESULT owed-reloads code=${code} $(grep -E '^(OK|FAILED)' <<<"${output}")"
+[[ ${code} == 0 ]] || {
+  echo "${output}" | tail -60
+  exit 1
+}
+
 # Settings that make the play fail every time: a group name in `remove` (pacman would expand it).
 printf '  remove: [cachyos]\n' >>/home/tester/supplement/config.yaml
 set +e

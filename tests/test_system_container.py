@@ -105,6 +105,9 @@ class SystemContainerTests(unittest.TestCase):
                 self.assertEqual(resumed['user_last'], crashed['user_pending'])
                 self.assertEqual(resumed['root_last'], crashed['user_pending'])
 
+    def test_a_resumed_apply_does_the_reload_it_still_owes(self):
+        self.assertEqual(self.results['owed-reloads'], 'code=0 OK')  # and nothing was skipped
+
     def test_settings_that_always_fail_can_be_abandoned(self):
         failing = self.results['failing']
         for step in ('apply=1', 'resume=1', 'abandon=0'):

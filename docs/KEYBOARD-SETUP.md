@@ -5,9 +5,10 @@ layouts, and `overrides.keyboard_hwdb` remaps keys of a particular keyboard in
 systemd's hardware database. Without either, Niri follows the system's
 `localectl` settings and no key is remapped.
 
-The public role owns installation, permissions and reloading of the fragment;
-the supplement owns its hardware match and scancodes. General desktop shortcuts
-and repeat speed are part of the public desktop.
+The public role owns installation, permissions and reloading of the fragment; the
+supplement owns its hardware match and scancodes. An apply stopped before the
+reload leaves a record of it under `/var/lib/shaffy/`, and the next one reloads.
+General desktop shortcuts and repeat speed are part of the public desktop.
 
 ## Layouts
 

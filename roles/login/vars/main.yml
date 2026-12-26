@@ -1,3 +1,11 @@
 ---
 # Automatic login is opt-in: login.autologin in the supplement.
 __login_autologin: "{{ shaffy['settings']['login']['autologin'] | default(false) }}"
+# Whether systemd must load its configuration again: SDDM's override differs from what this
+# apply leaves, or an apply stopped between changing it and the reload.
+__login_wanted_override: >-
+  {{ (lookup('ansible.builtin.file', 'shaffy-keyring.conf', rstrip=False) | hash('sha256'))
+     if __login_autologin | bool else '' }}
+__login_reload: >-
+  {{ __login_reload_pending['stat']['exists']
+     or (__login_installed_override['stat']['checksum'] | default('')) != __login_wanted_override }}

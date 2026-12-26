@@ -328,9 +328,11 @@ The role then connects NetworkManager and systemd-resolved through the standard
 stub: it keeps the original `/etc/resolv.conf`, when that is a regular file, as
 `/var/lib/shaffy/tailnet/resolv.conf.before`, links `/etc/resolv.conf` to
 `/run/systemd/resolve/stub-resolv.conf`, reloads DNS without disconnecting Wi-Fi
-and restarts `tailscaled` once so it detects the resolver again. Finally it
-accepts the Tailnet's DNS settings and subnet routes. No exit node is selected;
-Internet traffic stays direct. See
+and restarts `tailscaled` once so it detects the resolver again. An apply stopped
+before that leaves a record of it in `/var/lib/shaffy/tailnet`, and the next one
+does it even when the link is already right. Finally the role accepts the
+Tailnet's DNS settings and subnet routes. No exit node is selected; Internet
+traffic stays direct. See
 [Tailscale's Linux DNS documentation](https://tailscale.com/docs/reference/linux-dns).
 
 Tailscale looks up accepted subnet routes before the main routing table, so a

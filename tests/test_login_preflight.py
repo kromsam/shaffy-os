@@ -44,7 +44,7 @@ class LoginPreflightTests(unittest.TestCase):
                     self.assertIs(task.get('changed_when'), False)
 
     def test_no_check_runs_after_a_write(self):
-        for name in ('main.yml', 'keyring.yml'):
+        for name in ('main.yml', 'keyring.yml', 'reload.yml'):
             for task in yaml.safe_load((TASKS / name).read_text()):
                 with self.subTest(file=name, task=task['name']):
                     self.assertFalse(modules(task) & {'ansible.builtin.assert', 'ansible.builtin.stat'})
