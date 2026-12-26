@@ -12,11 +12,18 @@ import json
 import os
 from pathlib import Path
 import pwd
+import shlex
 import tempfile
 
 from .selection import state_dir
 
 RECORD_VERSION = 1
+BINDING = ('binding.mode', 'binding.path', 'binding.supplement_id')
+USER_RECORD = ('record_version', 'target.uid', 'target.user', 'target.home', *BINDING, 'checkout.path')
+USER_RECORD += ('system.bound', 'pending', 'last_completed_op')
+USER_PENDING = (*USER_RECORD, 'pending.op', 'pending.scope', 'pending.phase', 'pending.started_at', 'pending.capture')
+USER_PENDING += ('pending.checkout', 'pending.settings_sha256', 'pending.source.sha256')
+ROOT_RECORD = ('target.uid', 'target.home', *BINDING, 'pending', 'last_completed_op')
 
 
 class LockedError(Exception):
@@ -29,6 +36,37 @@ class RecordError(Exception):
 
 def now():
     return datetime.now(UTC).isoformat(timespec='seconds')
+
+
+def lacking(data, parts):
+    """The first of PARTS, dotted names, that DATA does not hold; None when it holds them all."""
+    for part in parts:
+        found = data
+        for name in part.split('.'):
+            if not isinstance(found, dict) or name not in found:
+                return part
+            found = found[name]
+    return None
+
+
+def read_json(path, what, lacks, follow, sudo=''):
+    """The record at PATH, or None without one. A damaged one, which is no JSON object or of which LACKS names a
+    missing part, is refused here with how to move it aside and FOLLOW, what to do then."""
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise RecordError(f'{what} {path} is unreadable: {error}') from error
+    except ValueError as error:
+        problem = str(error)
+    else:
+        missing = lacks(data) if isinstance(data, dict) else 'fields'
+        if not missing:
+            return data
+        problem = f'it has no {missing}'
+    aside = shlex.join(['mv', str(path), f'{path}.damaged'])
+    raise RecordError(f'{what} {path} is damaged: {problem}. Move it aside: {sudo}{aside}; then {follow}')
 
 
 def current_target():
@@ -52,16 +90,17 @@ class Records:
 
     def read(self):
         """Return the record, or None when this target has never been bound."""
-        try:
-            record = json.loads(self.binding.read_text())
-        except FileNotFoundError:
-            return None
-        except (OSError, ValueError) as error:
-            raise RecordError(f'{self.binding} is unreadable: {error}') from error
-        if record.get('record_version') != RECORD_VERSION:
+        record = read_json(
+            self.binding,
+            'the user record',
+            lambda data: lacking(data, USER_PENDING if data.get('pending') else USER_RECORD),
+            'bind this installation again with ./bin/shaffy supplement attach --supplement PATH (or --none). '
+            f'The copies an unfinished operation made stay in {self.dir}/runs',
+        )
+        if record and record['record_version'] != RECORD_VERSION:
             raise RecordError(
-                f'{self.binding} has record_version {record.get("record_version")!r}; '
-                f'this Shaffy OS reads {RECORD_VERSION}'
+                f'{self.binding} has record_version {record["record_version"]!r}; this Shaffy OS reads '
+                f'{RECORD_VERSION}. Another release wrote it; run the command from a checkout of that release'
             )
         return record
 
@@ -133,7 +172,10 @@ class Records:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
-                raise LockedError(f'another Shaffy OS operation is running for {current_target()["user"]}') from error
+                raise LockedError(
+                    f'another Shaffy OS operation is running for {current_target()["user"]}; '
+                    'run the command again when it has finished'
+                ) from error
             yield
         finally:
             os.close(descriptor)
@@ -193,16 +235,20 @@ def read_root_record(uid):
     """The root record of a target (world-readable: it holds no settings values), or None."""
     path = root_state() / 'targets' / f'{uid}.json'
     try:
-        return json.loads(path.read_text())
-    except FileNotFoundError:
-        return None
-    except PermissionError as error:
+        return read_json(
+            path,
+            'the root record',
+            lambda data: lacking(data, (*ROOT_RECORD, 'pending.op') if data.get('pending') else ROOT_RECORD),
+            'run ./bin/shaffy apply --system, which writes a new one',
+            sudo='sudo ',
+        )
+    except RecordError as error:
+        if not isinstance(error.__cause__, PermissionError):
+            raise
         raise RecordError(
             f'{path} is unreadable because {root_state()} is not readable by this user; it '
             f'holds no settings values, so run: sudo chmod 755 {root_state()}'
         ) from error
-    except (OSError, ValueError) as error:
-        raise RecordError(f'{path} is unreadable: {error}') from error
 
 
 def root_events(uid, op=None):

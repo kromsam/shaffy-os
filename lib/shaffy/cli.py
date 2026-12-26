@@ -251,10 +251,29 @@ def _fail(message):
 
 
 def _unfinished(record):
-    return _fail(
+    return (
         f'operation {record["pending"]["op"]} is unfinished; run ./bin/shaffy apply --resume first, '
         'or --abandon if it cannot be resumed'
     )
+
+
+def _left_behind():
+    """What a command that ended halfway leaves to do, with its command; None when that is nothing."""
+    from shaffy.records import RecordError, Records, disagreements, read_root_record
+
+    records = Records()
+    try:
+        record = records.read()
+        if not record:
+            return None
+        if record['pending']:
+            return _unfinished(record)
+        root = read_root_record(record['target']['uid'])
+        if root and record['system']['bound'] and disagreements(record, root):
+            return f'the user and root records disagree; {records.settlement(record, root)}'
+    except RecordError as error:
+        return str(error)
+    return None
 
 
 def attach(args):
@@ -375,7 +394,7 @@ def rebind(args):
                 return _fail('this installation is not bound; use ./bin/shaffy supplement attach')
             records.check_target(record)
             if record['pending']:
-                return _unfinished(record)
+                return _fail(_unfinished(record))
             op = operation_id()
             if args.path:
                 selection = load(ROOT, supplement=args.path)['shaffy']['selection']
@@ -464,7 +483,7 @@ def integration(args):
                 return _fail('this installation is not bound; use ./bin/shaffy supplement attach')
             records.check_target(record)
             if record['pending']:
-                return _unfinished(record)
+                return _fail(_unfinished(record))
             book = ledger.Ledger(records.dir)
             target = {'uid': record['target']['uid'], 'home': record['target']['home']}
             owned = book.read(target)
@@ -1185,4 +1204,11 @@ def main(argv):
         )
     shared.set_defaults(run=profile)
     args = parser.parse_args(argv)
-    return args.run(args)
+    try:
+        return args.run(args)
+    except KeyboardInterrupt:
+        _fail(f'stopped; {_left_behind() or "no operation is unfinished"}')
+        return 130
+    except (OSError, subprocess.SubprocessError) as error:
+        # A full disk, a missing program or permission: a cause outside this code. A fault in it keeps its traceback.
+        return _fail('\n  '.join(filter(None, (str(error), _left_behind()))))

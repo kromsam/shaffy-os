@@ -63,7 +63,9 @@ def resolve(supplement=None, without=False, home=None):
             record = json.loads(binding.read_text())['binding']
             record['mode']
         except (OSError, ValueError, KeyError, TypeError) as error:
-            raise SelectionError(f'the recorded binding {binding} is unreadable: {error}') from error
+            raise SelectionError(
+                f'the recorded binding {binding} is unreadable: {error}; ./bin/shaffy status says what to do'
+            ) from error
         return bound_supplement(record)
     return {'mode': 'none', 'path': None, 'source': 'default'}
 

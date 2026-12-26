@@ -319,7 +319,8 @@ they are given, as STYLE.md asks.
    - the checkout's source manifest is unchanged since step 3.
 
    A failure journals `phase-not-started`, clears `pending`, removes the run
-   directory and changes nothing.
+   directory and changes nothing. So do Ctrl-C, a full disk and a snapshot that
+   cannot be taken in this step or the next, up to `phase-start`.
 5. Take the snapper `pre` snapshot of `/home`. Copy into
    `~/.local/state/shaffy/runs/<op>/before/` every existing file either pass
    will change and every directory it will delete, except Shaffy OS's own state
@@ -660,6 +661,19 @@ unfinished operation can be ended first and the records settled after it.
 each change it makes to a file, to follow what `status` and the refusals name
 until both applies succeed again.
 
+A command that fails names the cause and, when something is unfinished, the
+command that comes next. Ctrl-C, a full disk and a missing program are such
+failures, not tracebacks: the command ends with what it left behind, and Ctrl-C
+with exit status 130. During the system play, Ctrl-C stops Ansible, and the
+wrapper waits until it has ended. The tests also press Ctrl-C and fill the disk
+at each change. A traceback is a fault in Shaffy OS.
+
+A record or ledger that is no JSON, or misses a part, is refused with the exact
+command that moves it aside and what to do then: the user record is bound again
+with `supplement attach`, the root record is written again by
+`apply --system`, and after a lost ledger `apply` names each integration to
+adopt. While any root record is damaged, root prunes no copies.
+
 Anything else refuses and explains; nothing guesses. After an abandoned
 operation, compare the home with its pre snapshot (`snapper -c home status
 PRE..0` compares it with the current home) and the copies before applying again.
@@ -669,7 +683,8 @@ PRE..0` compares it with the current home) and the copies before applying again.
 - **User lock.** A non-blocking `flock` on `~/.local/state/shaffy/lock`, held
   for the whole of every apply, resume or abandon, `supplement attach` and
   `rebind`, and `integration`. A second command fails at
-  once: "another Shaffy OS operation is running for USER".
+  once: "another Shaffy OS operation is running for USER; run the command again
+  when it has finished".
 - **Root lock.** A non-blocking `flock` on `/var/lib/shaffy/lock`, held by each
   root step.
 - **System lock.** Root `pending` itself: a root step refuses to begin while any

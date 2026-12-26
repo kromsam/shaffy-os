@@ -19,7 +19,8 @@ class SnapshotError(Exception):
 
 @contextmanager
 def home_pair(description):
-    """Yield the pre snapshot's number; the post snapshot follows even when the command fails."""
+    """Yield the pre snapshot's number; the post snapshot follows even when the command fails, and
+    one that cannot be taken is only reported: how the command itself ended is what counts."""
     snapper = adapter(state_dir())
     problems = snapper.problems()
     if problems:
@@ -32,8 +33,10 @@ def home_pair(description):
     try:
         yield pre
     finally:
-        post = snapper.snapshot('post', description, pre=pre)
-        print(
-            f'Snapper post snapshot {post} pairs with {pre}; compare them with snapper -c home status {pre}..{post}.',
-            file=sys.stderr,
-        )
+        try:
+            post = snapper.snapshot('post', description, pre=pre)
+            said = f'Snapper post snapshot {post} pairs with {pre}; compare them with'
+            said += f' snapper -c home status {pre}..{post}.'
+        except (ApplyError, OSError) as error:
+            said = f'Warning: {error}. Compare the pre snapshot with the home: snapper -c home status {pre}..0.'
+        print(said, file=sys.stderr)

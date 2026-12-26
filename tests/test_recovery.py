@@ -367,22 +367,33 @@ class WayOutTests(RecoveryTests):
 
 
 class EveryStopTests(RecoveryTests):
-    """Cut each command at every change it makes, then follow what the tool names."""
+    """Cut each command at every change it makes, press Ctrl-C there, or let the disk be full from there on, then
+    follow what the tool names."""
 
     def every_stop(self, *command, prepare=lambda: None):
         prepare()
         held, seen = self.machine.save(), set()
         for stop in range(1, 300):
-            self.machine.restore(held)
-            if self.machine.do('ada', *command, stop=stop).code is not None:
-                self.assertGreater(stop, 5)
-                return
-            left = self.machine.left()
-            if left not in seen:
-                seen.add(left)
-                with self.subTest(stop=stop):
-                    way_out(self.machine, 'ada')
+            for by in ('cut', 'interrupt', 'full'):
+                self.machine.restore(held)
+                with self.subTest(stop=stop, by=by):
+                    found = self.machine.do('ada', *command, stop=stop, by=by)
+                    if by == 'cut' and found.code is not None:
+                        self.assertGreater(stop, 5)
+                        return
+                    if found.code:
+                        self.assert_told(found, by)
+                    left = self.machine.left()
+                    if left not in seen:
+                        seen.add(left)
+                        way_out(self.machine, 'ada')
         self.fail('the command never ended')
+
+    def assert_told(self, found, by):
+        """The command that failed names the cause itself and, when it left something unfinished, what comes next."""
+        self.assertRegex(found.output, {'interrupt': 'stopped|failed|could not', 'full': 'No space left'}[by])
+        if self.machine.pending('ada') != (None, None):
+            self.assertTrue(named(found.output), found.output)
 
     def test_attach(self):
         self.every_stop('supplement', 'attach', '--supplement', str(self.machine.supplement('ada')))

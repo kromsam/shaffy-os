@@ -27,6 +27,7 @@ from .apply import ApplyError
 from .capture import CaptureError, capture, verify
 from .loader import SettingsError, load
 from .records import (
+    ABANDON_ROOT,
     LockedError,
     RecordError,
     Records,
@@ -124,7 +125,14 @@ class SystemApply:
             arguments += ['--tags', tags]
         command, env = bootstrap.ansible_command(self.checkout, *arguments)
         env.update(self._environment(operation))
-        return subprocess.run(command, cwd=self.checkout, env=env, check=False).returncode
+        with subprocess.Popen(command, cwd=self.checkout, env=env) as play:
+            while True:
+                try:
+                    return play.wait()
+                except KeyboardInterrupt:
+                    # Ctrl-C reached Ansible too, which stops its tasks and says so. subprocess.run would kill it
+                    # after a moment, with the task it runs as root still going.
+                    continue
 
     def _target(self, record):
         return {'uid': record['target']['uid'], 'user': record['target']['user'], 'home': record['target']['home']}
@@ -313,7 +321,10 @@ class SystemApply:
                     'records.yml',
                     {'op': op, 'action': 'abandon', 'target': self._target(record), 'checkout': str(self.checkout)},
                 ):
-                    raise ApplyError(f'root could not abandon operation {op}; see the output above')
+                    raise ApplyError(
+                        f'root could not abandon operation {op}; see the output above, fix the cause and run '
+                        f'{ABANDON_ROOT} again'
+                    )
             if pending:
                 self._clear(record, op, 'abandoned by the user', stands)
             else:
@@ -340,7 +351,10 @@ class SystemApply:
                 'checkout': str(self.checkout),
             },
         ):
-            raise ApplyError('root could not move its binding; the user record is unchanged')
+            raise ApplyError(
+                'root could not move its binding, and the user record is unchanged; see the output above, '
+                'fix the cause and run the command again'
+            )
 
 
 def run(checkout, op, resume=False, abandon=False, checkout_override=None, tags=None, out=print):

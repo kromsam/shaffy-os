@@ -5,10 +5,12 @@ ledger are the repository's own code, run through its command line. Only what re
 stand-in: chezmoi, the render, Ansible's roles, snapper, the settings' schema and the system's prerequisites.
 
 Each command runs in a process of its own, which `stop` ends just before its Nth change to a file, as a power
-cut would: nothing after it runs, no `finally` either. A journal line stops halfway.
+cut would: nothing after it runs, no `finally` either. A journal line stops halfway. `by` makes that change fail
+instead, as Ctrl-C or a full disk would.
 """
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -126,12 +128,18 @@ class Machine:
         return self.homes / user / '.local/state/shaffy'
 
     def record(self, user):
-        path = self.state(user) / 'binding.json'
-        return json.loads(path.read_text()) if path.exists() else None
+        return self.whole(self.state(user) / 'binding.json')
 
     def root_record(self, user):
-        path = self.root / f'shaffy/targets/{USERS[user]}.json'
-        return json.loads(path.read_text()) if path.exists() else None
+        return self.whole(self.root / f'shaffy/targets/{USERS[user]}.json')
+
+    @staticmethod
+    def whole(path):
+        """The record at PATH; None without one, or when a test damaged it."""
+        try:
+            return json.loads(path.read_text())
+        except FileNotFoundError, ValueError:
+            return None
 
     def ledger(self, user):
         path = self.state(user) / 'ledger.json'
@@ -174,14 +182,15 @@ class Machine:
         return hashlib.sha256('\n'.join(sorted(found)).encode()).hexdigest()
 
     # -- running a command ---------------------------------------------------
-    def run(self, user, *arguments, stop=None, fail=None):
-        """Run `./bin/shaffy ARGUMENTS` as USER. STOP ends it just before that change to a file; FAIL makes
-        one stand-in fail: 'pre', 'post', 'chezmoi', 'dotfiles', 'busy', 'validate' or 'role'."""
+    def run(self, user, *arguments, stop=None, by='cut', fail=None):
+        """Run `./bin/shaffy ARGUMENTS` as USER. STOP ends it just before that change to a file; BY 'interrupt' is
+        Ctrl-C there, and BY 'full' has the disk full from there on, for this command. FAIL
+        makes one stand-in fail: 'pre', 'post', 'chezmoi', 'dotfiles', 'busy', 'validate' or 'role'."""
         report = self.folder / 'report'
         report.unlink(missing_ok=True)
         child = os.fork()
         if not child:
-            code, text, counter = 1, io.StringIO(), _Counter(self, stop, report)
+            code, text, counter = 1, io.StringIO(), _Counter(self, stop, by, report)
             try:
                 with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
                     self._stand_in(user, fail)
@@ -290,7 +299,17 @@ class Machine:
         }.items():
             mock.patch(target, value).start()
 
-    def _play(self, user, fail, playbook, operation, tags=None):
+    def _play(self, *arguments, **options):
+        """Ansible ends by itself on Ctrl-C and on a task that fails."""
+        try:
+            return self._tasks(*arguments, **options)
+        except KeyboardInterrupt:
+            return 99
+        except OSError as error:
+            print(f'the role failed: {error}')
+            return 2
+
+    def _tasks(self, user, fail, playbook, operation, tags=None):
         """What Ansible does with site.yml and records.yml: root's own steps, and between them a role that
         writes two files and has a package transaction take a snapshot of `/`."""
         state = self.root / 'shaffy'
@@ -392,9 +411,9 @@ def pwd_entry(number, _original=pwd.getpwuid):
 class _Counter:
     """Counts the changes the child makes to the machine and ends it just before number `stop`."""
 
-    def __init__(self, machine, stop, report):
+    def __init__(self, machine, stop, by, report):
         self.folders = [f'{machine.root}/', f'{machine.homes}/']
-        self.stop, self.report, self.count, self.active = stop, report, 0, False
+        self.stop, self.by, self.report, self.count, self.active = stop, by, report, 0, False
 
     def start(self):
         write = os.write
@@ -421,11 +440,18 @@ class _Counter:
             # shutil.rmtree names what it removes relative to an open folder.
             relative = event in ('os.remove', 'os.rmdir') and arguments[-1] != -1
             if relative or self.ours(os.path.abspath(path)):
-                self.step()
+                self.step(takes_space=event in ('open', 'os.mkdir', 'os.symlink'))
 
-    def step(self, partly=None):
+    def step(self, partly=None, takes_space=True):
         self.count += 1
-        if self.count == self.stop:
+        if self.by == 'full':
+            if self.stop and self.count >= self.stop and takes_space:
+                if partly and self.count == self.stop:
+                    partly()
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        elif self.count == self.stop and self.by == 'interrupt':
+            raise KeyboardInterrupt
+        elif self.count == self.stop:
             self.active = False
             if partly:
                 partly()
@@ -461,7 +487,13 @@ class _Chezmoi:
             if found != wanted:
                 yield relative, wanted
 
-    def run(self, command, *_):
+    def run(self, *arguments):
+        try:
+            return self.answer(*arguments)
+        except OSError as error:
+            return self.done(code=1, error=f'chezmoi: {error}')
+
+    def answer(self, command, *_):
         if command == 'status':
             return self.done(''.join(f' M {relative}\n' for relative, _ in self.differing()))
         if command == 'managed':
