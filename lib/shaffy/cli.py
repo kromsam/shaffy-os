@@ -112,7 +112,7 @@ def _system_report():
 
 
 def check(args):
-    """Validate the selection, defaults and supplement without using the cache."""
+    """Validate the selection, defaults and supplement without using the cache, then a render of the home."""
     import importlib.util
 
     from shaffy.bootstrap import MODULES, pacman_step
@@ -129,84 +129,88 @@ def check(args):
         if record:
             Records().check_target(record)
     except RecordError as error:
-        print(f'shaffy: {error}', file=sys.stderr)
-        return 1
+        return _fail(error)
     problem = _tracked_config_problem()
     if problem:
         return _fail(problem)
     if record and record['pending']:
         print(f'Note: operation {record["pending"]["op"]} is unfinished; run ./bin/shaffy status for recovery.')
     try:
-        data = load(ROOT, args.supplement, args.without_supplement)
+        shaffy = load(ROOT, args.supplement, args.without_supplement)['shaffy']
     except SelectionError as error:
-        print(f'shaffy: {error}', file=sys.stderr)
-        return 1
+        return _fail(error)
     except SettingsError as error:
-        print('shaffy: invalid settings:', file=sys.stderr)
-        for problem in error.problems:
-            print(f'  {problem}', file=sys.stderr)
-        return 1
+        return _fail('invalid settings:\n  ' + '\n  '.join(error.problems))
     # --no-home: the settings and their render alone, for any user, as a supplement's CI checks them.
     if not args.no_home:
         from shaffy.desktop_key import problems as desktop_key_problems
         from shaffy.folders import asset_conflicts
-
-        conflicts = asset_conflicts(data['shaffy']['assets'], Path.home()) + desktop_key_problems()
-        if conflicts:
-            return _fail('the home cannot be applied as it is:\n  ' + '\n  '.join(conflicts))
         from shaffy.identity import signing_note
 
-        note = signing_note(data['shaffy']['settings'], Path.home())
+        conflicts = asset_conflicts(shaffy['assets'], Path.home()) + desktop_key_problems()
+        if conflicts:
+            return _fail('the home cannot be applied as it is:\n  ' + '\n  '.join(conflicts))
+        note = signing_note(shaffy['settings'], Path.home())
         if note:
             print(f'Note: {note}')
-    selection = data['shaffy']['selection']
-    if selection['mode'] == 'supplement':
-        print(
-            f'Settings are valid: supplement {selection["supplement_id"]} at {selection["path"]} '
-            f'({selection["source"]}).'
-        )
-        from shaffy import sharing
+    _show(_valid_settings(shaffy))
+    code = _check_render(shaffy, args)
+    if code == 0 and not args.no_home:
+        _system_report()
+    return code
 
-        for note in data['shaffy']['notes'] + sharing.findings(Path(selection['path']), data['shaffy']):
-            print(f'Note: {note}')
-    else:
-        print(f'Settings are valid: public defaults only ({selection["source"]}).')
+
+def _valid_settings(shaffy):
+    """check's lines on settings that are valid: where they come from, and what they or their profiles leave to do."""
+    from shaffy import sharing
+
+    selection = shaffy['selection']
+    if selection['mode'] != 'supplement':
+        yield f'Settings are valid: public defaults only ({selection["source"]}).'
+        return
+    yield (
+        f'Settings are valid: supplement {selection["supplement_id"]} at {selection["path"]} ({selection["source"]}).'
+    )
+    for note in shaffy['notes'] + sharing.findings(Path(selection['path']), shaffy):
+        yield f'Note: {note}'
+
+
+def _check_render(shaffy, args):
+    """Check the dotfiles and, without --no-render, the rendered home; report the problems and return the exit
+    status. Both come from a capture, as in an apply: links inside the supplement become the files they name,
+    so both see exactly what an apply would."""
     import tempfile
 
     from shaffy.capture import CaptureError, capture
     from shaffy.dotfiles import leftovers, prepare
+    from shaffy.loader import load
     from shaffy.noctalia import overlaps
     from shaffy.sandbox import RenderError, render
 
-    # Check and render a capture, as an apply does: links inside the supplement become the
-    # files they name, so both see exactly what an apply would.
     with (
         tempfile.TemporaryDirectory(prefix='shaffy-check-') as keep,
         tempfile.TemporaryDirectory(prefix='shaffy-check-capture-') as state,
     ):
-        captured = None
-        try:
-            if selection['mode'] == 'supplement' and (data['shaffy']['dotfiles'] or not args.no_render):
-                made = capture(ROOT, selection, state, 'check', load, dotfiles=True)
-                captured = Path(made['directory']) / 'supplement'
-        except CaptureError as error:
-            return _fail(error)
-        shaffy = json.loads((captured.parent / 'settings.json').read_text())['shaffy'] if captured else None
-        dotfiles, refused = prepare(ROOT, shaffy, read_only=True) if shaffy else (None, [])
+        supplement, dotfiles, refused = None, None, []
+        if shaffy['selection']['mode'] == 'supplement' and (shaffy['dotfiles'] or not args.no_render):
+            try:
+                made = capture(ROOT, shaffy['selection'], state, 'check', load, dotfiles=True)
+            except CaptureError as error:
+                return _fail(error)
+            supplement = Path(made['directory']) / 'supplement'
+            captured = json.loads((Path(made['directory']) / 'settings.json').read_text())['shaffy']
+            dotfiles, refused = prepare(ROOT, captured, read_only=True)
         if refused:
             return _fail('the dotfiles cannot be applied as they are:\n  ' + '\n  '.join(refused))
         if dotfiles and not args.no_home:
             for path in leftovers(Path.home()):
                 print(f"Note: {path} is plain chezmoi's, a second way to change the home; move it aside.")
         if args.no_render:
-            if not args.no_home:
-                _system_report()
             return 0
         try:
-            result = render(ROOT, supplement=captured, without=captured is None, keep=keep)
+            result = render(ROOT, supplement=supplement, without=supplement is None, keep=keep)
         except RenderError as error:
-            print(f'shaffy: {error}', file=sys.stderr)
-            return 1
+            return _fail(error)
         found = [] if args.no_home else overlaps(Path(keep) / 'home/.config/noctalia', Path.home())
     if found:
         print('Noctalia keys also set by its runtime files, which load later and win:')
@@ -214,16 +218,12 @@ def check(args):
             state = 'same value' if managed == runtime else f'runtime has {runtime!r}'
             print(f'  {key} in {source} ({state}); promote it into a fragment or clear it deliberately')
     if result['problems']:
-        print('shaffy: the rendered home has problems:', file=sys.stderr)
-        for problem in result['problems']:
-            print('  ' + problem.replace('\n', '\n    '), file=sys.stderr)
-        return 1
+        indented = [problem.replace('\n', '\n    ') for problem in result['problems']]
+        return _fail('the rendered home has problems:\n  ' + '\n  '.join(indented))
     print(
         f'Rendered {result["files"]} files for a synthetic user; Niri, Noctalia, Fish, tmux, the desktop '
         'entries and every TOML, YAML and JSON file validate, and a second apply changes nothing.'
     )
-    if not args.no_home:
-        _system_report()
     return 0
 
 
@@ -552,10 +552,7 @@ def integration(args):
 
 def status(args):
     """Report the binding, checkout, unfinished work, recent events and drift."""
-    from shaffy import backup
-    from shaffy.records import RecordError, Records, disagreements, read_root_record, root_events
-    from shaffy.source import release
-    from shaffy.system import root_stands
+    from shaffy.records import RecordError, Records, read_root_record
 
     records = Records()
     try:
@@ -563,154 +560,170 @@ def status(args):
         root = read_root_record(record['target']['uid']) if record else None
     except RecordError as error:
         return _fail(error)
-    if not record:
-        print('Binding: not bound (run ./bin/shaffy supplement attach).')
-    else:
-        binding = record['binding']
-        print(
-            'Binding: '
-            + (
-                f'supplement {binding["supplement_id"]} at {binding["path"]}'
-                if binding['mode'] == 'supplement'
-                else 'public defaults only'
-            )
-        )
-        where = 'this checkout' if Path(record['checkout']['path']) == ROOT else 'another checkout'
-        found = release(record['checkout']['path'])
-        print(
-            f'Checkout: {record["checkout"]["path"]} ({where}), ' + (f'release {found}' if found else 'no release tag')
-        )
-        target = record['target']
-        print(f'Target: {target["user"]} (uid {target["uid"]}), {target["home"]}')
-        pending = record['pending']
-        print(
-            'Unfinished operation: '
-            + (
-                f'{pending["op"]} ({pending["scope"]}, {pending["phase"]}, started {pending["started_at"]})'
-                if pending
-                else 'none'
-            )
-        )
-        if pending and pending['scope'] == 'system':
-            print(f'  Began in checkout {pending["checkout"]}.')
-            starts = [
-                e
-                for e in root_events(target['uid'], pending['op'])
-                if e.get('event') in ('phase-start', 'resume-start')
-            ]
-            stands = root_stands(target['uid'], pending['op'])
-            if stands == 'untaken':
-                print('  Root has not taken it. Run ./bin/shaffy apply --resume to clear it.')
-            elif stands == 'complete':
-                print('  Root has completed it. Run ./bin/shaffy apply --resume to record that.')
-            elif stands == 'ended':
-                print('  Root is done with it. Run ./bin/shaffy apply --resume to clear it.')
-            elif stands == 'held' and not starts:
-                print('  Root took the operation but changed nothing yet. Run ./bin/shaffy apply --resume.')
-            else:
-                print(
-                    f'  The system may be partly changed. Snapper pre snapshots {starts[-1]["pre"]}; '
-                    + (
-                        'run ./bin/shaffy apply --resume to finish from the captured settings, or '
-                        './bin/shaffy apply --abandon if it cannot be resumed.'
-                        if stands == 'held'
-                        else 'review it, then run ./bin/shaffy apply --abandon: root no longer holds the operation, '
-                        'so it cannot be resumed.'
-                    )
-                )
-        elif pending:
-            print(f'  Began in checkout {pending["checkout"]}.')
-            starts = [
-                e
-                for e in records.events()
-                if e['op'] == pending['op'] and e['event'] in ('phase-start', 'resume-start')
-            ]
-            if starts:
-                print(
-                    f'  Home files may be partly written. Snapper pre snapshot '
-                    f'{starts[-1]["pre_snapshot"]}; copies of the changing files in '
-                    f'{starts[-1]["copies"]}. Run ./bin/shaffy apply --resume to finish from the '
-                    'captured settings, or ./bin/shaffy apply --abandon if it cannot be resumed.'
-                )
-            else:
-                print('  Nothing was written yet. Run ./bin/shaffy apply --resume to clear it.')
-        print(f'Last completed operation: {record["last_completed_op"] or "none"}')
-        if root:
-            print(
-                f'System: bound {"yes" if record["system"]["bound"] else "no"}; last completed '
-                f'{root["last_completed_op"] or "none"}; unfinished '
-                f'{root["pending"]["op"] if root["pending"] else "none"}'
-            )
-            own = pending and pending['scope'] == 'system'  # what to do about it is said above
-            problems = disagreements(record, root) if record['system']['bound'] and not own else []
-            for problem in problems:
-                print(f'  Records disagree: {problem}')
-            if problems or (root['pending'] and not own):
-                print(f'  To settle it, {records.settlement(record, root)}')
-            if not record['system']['bound'] and not own:
-                print(
-                    '  Records disagree: a root record exists but the user record does not know it; run '
-                    './bin/shaffy supplement attach --adopt-system-record'
-                )
-        elif record['system']['bound']:
-            print('System: bound, but the root record is missing; run ./bin/shaffy apply --system to write it again')
-        else:
-            print('System: not applied yet')
     if record:
-        from shaffy.ledger import Ledger
-
-        try:
-            owned = Ledger(records.dir).read()['integrations']
-        except RecordError as error:
-            print(f'Integrations: {error}')
-            owned = {}
-        for name, entry in sorted(owned.items()):
-            transition = entry.get('transition')
-            print(
-                f'Integration {name}: {entry["state"] or "not yet managed"}'
-                + (' (adopted)' if entry.get('adopted') else '')
-                + (f'; changing to {transition["to"]} in operation {transition["op"]}' if transition else '')
-            )
-            if transition and not (pending and pending['op'] == transition['op']):
-                print(
-                    f'  Left by an abandoned operation; review it, then run ./bin/shaffy integration '
-                    f'{name} adopt or release.'
-                )
-        if not pending:
-            for line in _integration_report():
-                print(line)
-        for line in backup.report(records.dir / 'home-backup', owned.get('backup', {}).get('state') == 'managed'):
-            print(line)
-    if record and record['binding']['mode'] == 'supplement':
-        for line in _profiles_status():
-            print(line)
+        _show(_binding_status(record))
+        _show(_pending_status(records, record))
+        print(f'Last completed operation: {record["last_completed_op"] or "none"}')
+        _show(_system_status(records, record, root))
+        _show(_owned_status(records, record))
+        if record['binding']['mode'] == 'supplement':
+            _show(_profiles_status())
+    else:
+        print('Binding: not bound (run ./bin/shaffy supplement attach).')
     state = chezmoi_state_path()
     print(f'chezmoi state: {state}' if state.exists() else f'chezmoi state: none yet; the first apply creates {state}')
     dotfiles, dotfiles_drift, failed = _dotfiles_status(drift=not args.no_drift)
-    for line in dotfiles:
-        print(line)
+    _show(dotfiles)
     events = records.events(limit=5)
     if records.torn:
         print(f'Journal: {len(records.torn)} unreadable line(s) in {records.journal}')
     if events:
         print('Recent events:')
-        for event in events:
-            print(f'  {event["at"]}  {event["event"]}  {event["op"]}')
+        _show(f'  {event["at"]}  {event["event"]}  {event["op"]}' for event in events)
     if args.no_drift:
         return 0
     drift = subprocess.run(chezmoi_command('status'), capture_output=True, text=True, check=False)
     if drift.returncode:
         print('Home drift: unknown; chezmoi status failed:')
-        for line in drift.stderr.strip().splitlines()[-5:]:
-            print(f'  {line}')
+        _show(f'  {line}' for line in drift.stderr.strip().splitlines()[-5:])
         return 1
     lines = drift.stdout.splitlines()
     print(f'Home drift: {len(lines)} target(s) differ from the source' if lines else 'Home drift: none')
-    for line in lines[:10]:
-        print(f'  {line}')
-    for line in dotfiles_drift:
-        print(line)
+    _show(f'  {line}' for line in lines[:10])
+    _show(dotfiles_drift)
     return 1 if failed else 0
+
+
+def _show(lines):
+    for line in lines:
+        print(line)
+
+
+def _binding_status(record):
+    """status's lines on what this installation is bound to, and for whom."""
+    from shaffy.source import release
+
+    binding, checkout, target = record['binding'], record['checkout']['path'], record['target']
+    if binding['mode'] == 'supplement':
+        yield f'Binding: supplement {binding["supplement_id"]} at {binding["path"]}'
+    else:
+        yield 'Binding: public defaults only'
+    where = 'this checkout' if Path(checkout) == ROOT else 'another checkout'
+    found = release(checkout)
+    yield f'Checkout: {checkout} ({where}), ' + (f'release {found}' if found else 'no release tag')
+    yield f'Target: {target["user"]} (uid {target["uid"]}), {target["home"]}'
+
+
+def _pending_status(records, record):
+    """status's lines on the unfinished operation: how far it came, and the command that leads out of it."""
+    from shaffy.records import root_events
+
+    pending = record['pending']
+    if not pending:
+        yield 'Unfinished operation: none'
+        return
+    op, scope = pending['op'], pending['scope']
+    yield f'Unfinished operation: {op} ({scope}, {pending["phase"]}, started {pending["started_at"]})'
+    yield f'  Began in checkout {pending["checkout"]}.'
+    uid = record['target']['uid']
+    events = root_events(uid, op) if scope == 'system' else [e for e in records.events() if e['op'] == op]
+    starts = [event for event in events if event.get('event') in ('phase-start', 'resume-start')]
+    if scope == 'system':
+        yield f'  {_system_way_out(uid, op, starts)}'
+    elif starts:
+        yield (
+            f'  Home files may be partly written. Snapper pre snapshot {starts[-1]["pre_snapshot"]}; copies of the '
+            f'changing files in {starts[-1]["copies"]}. Run ./bin/shaffy apply --resume to finish from the '
+            'captured settings, or ./bin/shaffy apply --abandon if it cannot be resumed.'
+        )
+    else:
+        yield '  Nothing was written yet. Run ./bin/shaffy apply --resume to clear it.'
+
+
+def _system_way_out(uid, op, starts):
+    """Where root stands with an unfinished system operation, and what to run. `starts` are the events with
+    which root began to change the system."""
+    from shaffy.system import root_stands
+
+    stands = root_stands(uid, op)
+    if stands == 'untaken':
+        return 'Root has not taken it. Run ./bin/shaffy apply --resume to clear it.'
+    if stands == 'complete':
+        return 'Root has completed it. Run ./bin/shaffy apply --resume to record that.'
+    if stands == 'ended':
+        return 'Root is done with it. Run ./bin/shaffy apply --resume to clear it.'
+    if stands == 'held' and not starts:
+        return 'Root took the operation but changed nothing yet. Run ./bin/shaffy apply --resume.'
+    if stands == 'held':
+        way_out = (
+            'run ./bin/shaffy apply --resume to finish from the captured settings, or '
+            './bin/shaffy apply --abandon if it cannot be resumed.'
+        )
+    else:
+        way_out = (
+            'review it, then run ./bin/shaffy apply --abandon: root no longer holds the operation, '
+            'so it cannot be resumed.'
+        )
+    return f'The system may be partly changed. Snapper pre snapshots {starts[-1]["pre"]}; {way_out}'
+
+
+def _system_status(records, record, root):
+    """status's lines on root's record: what it completed, and how to settle a disagreement with the user's."""
+    from shaffy.records import disagreements
+
+    bound = record['system']['bound']
+    if not root:
+        yield (
+            'System: bound, but the root record is missing; run ./bin/shaffy apply --system to write it again'
+            if bound
+            else 'System: not applied yet'
+        )
+        return
+    yield (
+        f'System: bound {"yes" if bound else "no"}; last completed {root["last_completed_op"] or "none"}; '
+        f'unfinished {root["pending"]["op"] if root["pending"] else "none"}'
+    )
+    if record['pending'] and record['pending']['scope'] == 'system':
+        return  # _pending_status says what to do about it
+    problems = disagreements(record, root) if bound else []
+    for problem in problems:
+        yield f'  Records disagree: {problem}'
+    if problems or root['pending']:
+        yield f'  To settle it, {records.settlement(record, root)}'
+    if not bound:
+        yield (
+            '  Records disagree: a root record exists but the user record does not know it; run '
+            './bin/shaffy supplement attach --adopt-system-record'
+        )
+
+
+def _owned_status(records, record):
+    """status's lines on the integrations this installation owns, the next apply's changes to them and the backup."""
+    from shaffy import backup
+    from shaffy.ledger import Ledger
+    from shaffy.records import RecordError
+
+    pending = record['pending']
+    try:
+        owned = Ledger(records.dir).read()['integrations']
+    except RecordError as error:
+        yield f'Integrations: {error}'
+        owned = {}
+    for name, entry in sorted(owned.items()):
+        transition = entry.get('transition')
+        yield (
+            f'Integration {name}: {entry["state"] or "not yet managed"}'
+            + (' (adopted)' if entry.get('adopted') else '')
+            + (f'; changing to {transition["to"]} in operation {transition["op"]}' if transition else '')
+        )
+        if transition and not (pending and pending['op'] == transition['op']):
+            yield (
+                '  Left by an abandoned operation; review it, then run '
+                f'./bin/shaffy integration {name} adopt or release.'
+            )
+    if not pending:
+        yield from _integration_report()
+    yield from backup.report(records.dir / 'home-backup', owned.get('backup', {}).get('state') == 'managed')
 
 
 def _profiles_status():
