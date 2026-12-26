@@ -113,6 +113,16 @@ code=$?
 set -e
 echo "RESULT after-abandon code=${code} $(state)"
 
+# Firmware that no list in this repository names: only pacman knows that the machine starts with it.
+pacman -S --needed --noconfirm wireless-regdb >/dev/null
+printf '  remove: [wireless-regdb]\n' >>/home/tester/supplement/config.yaml
+refused=$(run ./bin/shaffy apply --system --tags packages 2>&1 || true)
+grep -q 'wireless-regdb, which this machine starts with' <<<"$(tr -s ' \n' ' ' <<<"${refused}")" \
+  && pacman -Qq wireless-regdb >/dev/null \
+  && echo "RESULT boot-refusal kept" || echo "RESULT boot-refusal missing"
+run ./bin/shaffy apply --abandon >/dev/null 2>&1 || true
+cp /home/tester/config.yaml.good /home/tester/supplement/config.yaml
+
 # / rolled back to a moment root held an operation: root pending the user record does not know.
 uid=$(id -u tester)
 python3 - "${uid}" <<'EOF2'

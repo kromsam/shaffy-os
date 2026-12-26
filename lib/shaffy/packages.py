@@ -12,8 +12,11 @@ from pathlib import Path
 import re
 
 NAME = re.compile(r'^[a-z0-9@_+][a-z0-9@._+-]*$')
-# What Shaffy OS itself runs on: the bootstrap packages (lib/shaffy/bootstrap.py), the base system
-# and the desktop. Removing one would break the next apply, so no list may remove it.
+# What Shaffy OS itself runs on: the bootstrap packages (lib/shaffy/bootstrap.py), the base system, what
+# the supported baseline starts with and the desktop. Removing one would break the next start or the next
+# apply, so no list may remove it. pacman refuses only what another package needs, and nothing needs the
+# boot hook, the network manager or the firmware. The packages role asks pacman for the rest, which
+# differs by machine: the owners of the kernels, the firmware and the boot images' parts.
 PROTECTED = frozenset(
     {
         'mise',
@@ -29,14 +32,28 @@ PROTECTED = frozenset(
         'linux',
         'systemd',
         'pacman',
+        'archlinux-keyring',
+        'cachyos-keyring',
+        'cachyos-mirrorlist',
+        'pacman-mirrorlist',
         'sudo',
         'python',
         'niri',
         'noctalia',
         'linux-cachyos',
+        'linux-cachyos-lts',
         'linux-lts',
+        'linux-firmware',
+        'amd-ucode',
+        'intel-ucode',
         'sddm',
+        'networkmanager',
         'limine',
+        'limine-mkinitcpio-hook',
+        'limine-snapper-sync',
+        'cachyos-snapper-support',
+        'efibootmgr',
+        'plymouth',
         'grub',
         'mkinitcpio',
         'cryptsetup',

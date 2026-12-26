@@ -17,6 +17,29 @@
       {{ __packages_groups['stdout_lines'] | default([]) | map('split') | map('first') | unique | join(', ') }}
     quiet: true
 
+# lib/shaffy/packages.py refuses the names every baseline shares; these differ by machine. pacman
+# prints the owners it finds and fails for a path that does not exist here.
+- name: Look up which packages hold what this machine starts with
+  ansible.builtin.command:
+    argv: "{{ ['pacman', '-Qqo'] + __packages_boot_paths }}"
+  register: __packages_boot_owners
+  changed_when: false
+  failed_when: __packages_boot_owners['stdout_lines'] | length == 0
+  check_mode: false
+  when: shaffy['packages']['remove'] | length > 0
+
+- name: Refuse to remove what this machine starts with
+  ansible.builtin.assert:
+    that: __packages_needed | length == 0
+    fail_msg: >-
+      packages.remove names {{ __packages_needed | join(', ') }}, which this machine starts with: a kernel,
+      firmware, a part of the boot images, the boot loader or the network manager. Nothing was removed.
+      Take the name out of packages.remove; if you are sure, remove the package with pacman yourself.
+    quiet: true
+  vars:
+    __packages_needed: >-
+      {{ shaffy['packages']['remove'] | intersect(__packages_boot_owners['stdout_lines'] | default([])) | sort }}
+
 - name: Install the packages the settings add
   community.general.pacman:
     name: "{{ shaffy['packages']['extra'] }}"
