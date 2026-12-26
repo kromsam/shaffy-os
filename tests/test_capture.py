@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shaffy import capture as capture_module
-from shaffy.capture import CaptureError, capture, verify
+from shaffy.capture import CaptureError, capture, settings_digest, verify
 from shaffy.loader import load
 from shaffy.selection import SelectionError, resolve
 from support import vendor_profile
@@ -57,6 +57,29 @@ class CaptureTests(_Case):
             capture(ROOT, self.selection, self.tmp / 'state', 'op-2', load)
         # No copy of the private settings is left behind without a record.
         self.assertFalse((self.tmp / 'state/runs/op-2').exists())
+
+    def test_an_edit_that_is_put_back_during_the_capture_is_refused(self):
+        original = shutil.copyfile
+
+        def copy_an_edit(source, destination):
+            original(source, destination)
+            with open(destination, 'a') as stream:
+                stream.write('# only while it was copied\n')
+
+        with (
+            mock.patch.object(capture_module.shutil, 'copyfile', copy_an_edit),
+            self.assertRaisesRegex(CaptureError, 'changed while it was captured'),
+        ):
+            capture(ROOT, self.selection, self.tmp / 'state', 'op-2', load)
+
+    def test_the_settings_digest_follows_the_values_and_not_their_order(self):
+        settings = {'login': {'autologin': True}, 'power': {'charge_limit': 80}}
+        digest = settings_digest(settings)
+        self.assertEqual(settings_digest(dict(reversed(settings.items()))), digest)
+        self.assertNotEqual(settings_digest({**settings, 'login': {'autologin': False}}), digest)
+        manifest = capture(ROOT, self.selection, self.tmp / 'state', 'op-1', load)
+        live = load(ROOT, supplement=self.supplement)['shaffy']['settings']
+        self.assertEqual(manifest['settings_sha256'], settings_digest(live))
 
     def test_edits_after_capture_do_not_reach_the_captured_settings(self):
         manifest = capture(ROOT, self.selection, self.tmp / 'state', 'op-3', load)
@@ -187,6 +210,13 @@ class DotfilesCaptureTests(_Case):
                 (root / link).symlink_to(target)
                 self.refused(f'{link} {reason}')
                 (root / link).unlink()
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads every folder')
+    def test_a_folder_that_cannot_be_read_is_refused_rather_than_left_out(self):
+        closed = self.dotfiles({'dot_bashrc': 'x\n', 'dot_config/app/a.conf': 'a\n'}) / 'dot_config'
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o700)
+        self.refused('the dotfiles cannot be read: .*dot_config')
 
     def test_an_empty_tree_is_refused_naming_the_submodule_command(self):
         root = self.dotfiles({})
