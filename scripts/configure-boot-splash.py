@@ -40,10 +40,14 @@ LOADER = 'EFI/limine/limine_x64.efi'
 LOCK = '/run/lock/boot-partition.lock'
 # What a loader problem after a rebuild asks of the person; the next apply rebuilds and checks again.
 UNBOOTABLE = (
-    'Do not restart until it is solved: sudo limine-mkinitcpio shows what its boot hooks report, and with '
+    "Do not restart until it is solved; if you must, turn Secure Boot off in the firmware's setup first, and the "
+    'loader starts without its signature. sudo limine-mkinitcpio shows what its boot hooks report, and with '
     'Secure Boot, sudo /usr/bin/python3 -I scripts/configure-secure-boot.py shows the boot chain. The next '
     'apply rebuilds the boot images and checks them again'
 )
+# The boot hooks that take limine.conf's checksum out of the loader before a rebuild changes limine.conf, and
+# enrol the new one after it. Without the first, a rebuild that stops half-way leaves a loader that refuses to start.
+BOOT_HOOKS = (('pre', 'limine-reset-enroll'), ('post', 'limine-enroll-config'))
 # The files the entry tool reads, in its order (load_config in /usr/lib/limine/limine-common-functions).
 LIMINE_CONFIG = (
     '/usr/share/limine-entry-tool.d/*.conf',
@@ -107,6 +111,15 @@ def module(theme_file):
     return found[1]
 
 
+def flush(path):
+    """Have a file's content, or a folder's names, on the disk before anything that follows from them."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def write(path, data):
     """Replace a file whole, mode 0644: an interrupted write leaves the old one."""
     temporary = path.with_name(f'.{path.name}.new')
@@ -116,12 +129,13 @@ def write(path, data):
         os.fsync(handle.fileno())
     os.chmod(temporary, 0o644)
     os.replace(temporary, path)
+    flush(path.parent)
 
 
 def limine_settings(path):
     """KEY=value settings as CachyOS's Limine tools read them, the last one winning; they take
     ENABLE_ENROLL_LIMINE_CONFIG from /etc/default/limine only. `path` maps a name to the root this runs on.
-    configure-hibernation.py and configure-boot-splash.py hold this function and the three below alike."""
+    configure-hibernation.py and configure-boot-splash.py hold this function and the four below alike."""
     values = {}
     for pattern in LIMINE_CONFIG:
         if pattern == '/etc/default/limine':
@@ -133,6 +147,20 @@ def limine_settings(path):
                 if match:
                     values[match[1]] = match[2].removesuffix('"').removeprefix('"')
     return values
+
+
+def missing_boot_hooks(path):
+    """The boot hooks a rebuild needs where Limine's configuration is enrolled and that do not run here."""
+    return [
+        f'no hook in /etc/boot/hooks/{kind}.d/ runs {tool}'
+        for kind, tool in BOOT_HOOKS
+        if not any(
+            not hook.name.endswith('.disabled')
+            and os.access(hook, os.X_OK)
+            and tool in (os.readlink(hook) if hook.is_symlink() else hook.name)
+            for hook in path(f'/etc/boot/hooks/{kind}.d').glob('*')
+        )
+    ]
 
 
 def limine_mkinitcpio(path, run, conf, enrolled):
@@ -180,7 +208,10 @@ def loader_problems(path, run, conf, enrolled):
                 'start without checking the boot files'
             )
         if signing:
-            found = sbctl_json(run, 'verify', '--json', loader) or []
+            try:
+                found = sbctl_json(run, 'verify', '--json', loader) or []
+            except RuntimeError, subprocess.CalledProcessError:
+                found = []  # sbctl fails, or crashes, on a signed file that is torn
             if not any(item.get('file_name') == loader and item.get('is_signed') == 1 for item in found):
                 problems.append(f"{loader} is not signed with sbctl's keys, so Secure Boot would refuse it")
     return problems
@@ -213,7 +244,7 @@ class Splash:
 
     def keep(self, **changes):
         """Record what this script selected and whether a rebuild is due, before the change it describes."""
-        self.record = {**self.record, **changes}
+        self.record = {key: value for key, value in {**self.record, **changes}.items() if value is not None}
         self.state.mkdir(parents=True, exist_ok=True)
         write(self.record_path, (json.dumps(self.record, indent=2, sort_keys=True) + '\n').encode())
 
@@ -228,6 +259,8 @@ class Splash:
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
+            flush(target)
+            flush(target.parent)
 
     def theme_files(self):
         """{name: content} of shaffy-os: the theme file and wordmark from the repository, and every other
@@ -275,17 +308,11 @@ class Splash:
                 'KERNEL_CMDLINE[default] in /etc/default/limine and reboot, or set desktop.boot_splash: false'
             )
         # With an enrolled configuration, Limine refuses entries whose checksum no hook re-enrolled.
-        hooks = self.path('/etc/boot/hooks/post.d')
-        enrols = hooks.is_dir() and any(
-            not hook.name.endswith('.disabled')
-            and os.access(hook, os.X_OK)
-            and 'limine-enroll-config' in (os.readlink(hook) if hook.is_symlink() else hook.name)
-            for hook in hooks.iterdir()
-        )
-        if limine_settings(self.path).get('ENABLE_ENROLL_LIMINE_CONFIG') == 'yes' and not enrols:
+        missing = missing_boot_hooks(self.path)
+        if limine_settings(self.path).get('ENABLE_ENROLL_LIMINE_CONFIG') == 'yes' and missing:
             raise RuntimeError(
-                "Limine's configuration is enrolled (ENABLE_ENROLL_LIMINE_CONFIG=yes), but no hook in "
-                '/etc/boot/hooks/post.d/ runs limine-enroll-config: Limine would refuse the rebuilt entries'
+                "Limine's configuration is enrolled (ENABLE_ENROLL_LIMINE_CONFIG=yes), but "
+                f'{" and ".join(missing)}: a rebuild could leave a loader that refuses to start'
             )
         plugin = self.path(f'/usr/lib/plymouth/{module(theme_file)}.so')
         if not plugin.is_file():
@@ -312,7 +339,7 @@ class Splash:
         conf = self.path(CONF)
         text = conf.read_text() if conf.exists() else ''
         current = selection(text)
-        if current not in (*INSTALLED, OWN, theme, self.record.get('selected')):
+        if current not in (*INSTALLED, OWN, theme, self.record.get('selected'), self.record.get('replacing')):
             raise RuntimeError(
                 f'Plymouth shows the theme {current}, which Shaffy OS did not select, so it is left in place. To '
                 f'keep it, set desktop.boot_splash: {current} in the supplement; Shaffy OS then takes over the '
@@ -330,8 +357,9 @@ class Splash:
             self.notes += [f'would select {theme} in {CONF}'] if reselect else []
             self.notes.append('would rebuild the boot images with limine-mkinitcpio')
             return True
-        # Recorded first: an interrupted apply finds it and rebuilds even when the files are right.
-        self.keep(selected=theme, rebuild=True)
+        # Recorded first: an interrupted apply finds it and rebuilds even when the files are right. Until then
+        # the selection it replaces stays Shaffy OS's as well.
+        self.keep(selected=theme, rebuild=True, replacing=current)
         folder = self.path(THEMES) / OWN
         for name in removes:
             self.copy(folder / name)
@@ -365,7 +393,7 @@ class Splash:
             raise RuntimeError(
                 f'limine-mkinitcpio kept the old images: {"; ".join(failed)}. The next apply rebuilds them again'
             )
-        self.keep(rebuild=False)
+        self.keep(rebuild=False, replacing=None)
 
 
 def theme_name(value):

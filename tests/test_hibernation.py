@@ -3,6 +3,7 @@ and CachyOS's entry tool, whose commands act on the files there."""
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -35,6 +36,7 @@ BLOCK = (
     '/swap/swapfile none swap defaults,pri=10 0 0\n'
     '# END Managed by Shaffy OS (the power role): power.hibernation\n'
 )
+BOOT_HOOKS = ('etc/boot/hooks/pre.d/10-limine-reset-enroll', 'etc/boot/hooks/post.d/90-limine-enroll-config')
 WRITES = ('mount', 'umount', 'swapon', 'swapoff', 'systemctl', 'limine-mkinitcpio', 'create', 'mkswapfile')
 
 
@@ -65,7 +67,7 @@ class FakeMachine:
             'etc/machine-id': MACHINE_ID + '\n',
             'etc/os-release': 'NAME="CachyOS Linux"\nPRETTY_NAME="CachyOS"\n',
             'etc/snapper/configs/root': 'SUBVOLUME="/"\n',
-            'etc/boot/hooks/post.d/90-limine-enroll-config': '#!/bin/sh\n',
+            **dict.fromkeys(BOOT_HOOKS, '#!/bin/sh\n'),
             'usr/bin/limine-entry-tool': '',
             'usr/bin/limine-mkinitcpio': '',
             'proc/cmdline': BASE + '\n',
@@ -78,7 +80,8 @@ class FakeMachine:
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text)
-        (root / 'etc/boot/hooks/post.d/90-limine-enroll-config').chmod(0o755)
+        for hook in BOOT_HOOKS:
+            (root / hook).chmod(0o755)
         for folder in ('etc/limine-entry-tool.d', 'run', 'boot'):
             (root / folder).mkdir(exist_ok=True)
         self.write_swaps()
@@ -139,6 +142,8 @@ class FakeMachine:
                 raise subprocess.CalledProcessError(1, command, '', 'no EFI variables')
             return self.noise + json.dumps({'installed': self.keys})
         assert command[:3] == ('sbctl', 'verify', '--json'), command
+        if 'tear' in self.hooks_fail:  # as sbctl 0.18 does with a signed file that is cut short
+            raise subprocess.CalledProcessError(2, command, '', 'panic: bytes.Buffer: truncation out of range')
         return self.noise + json.dumps([{'file_name': command[3], 'is_signed': 1}] if self.signed else None)
 
     def mount_swap(self):
@@ -356,11 +361,13 @@ class HibernationTests(unittest.TestCase):
                 'HOOKS=(base udev autodetect block encrypt filesystems)\n'
             ),
             'ENABLE_UKI=yes': append(default, 'ENABLE_UKI=yes\n'),
+            'no hook in /etc/boot/hooks/pre.d/ runs limine-reset-enroll': lambda machine: (
+                append(default, 'ENABLE_ENROLL_LIMINE_CONFIG=yes\n')(machine),
+                machine.host(BOOT_HOOKS[0]).unlink(),
+            ),
             'no hook in /etc/boot/hooks/post.d/ runs limine-enroll-config': lambda machine: (
                 append(default, 'ENABLE_ENROLL_LIMINE_CONFIG=yes\n')(machine),
-                machine.host('/etc/boot/hooks/post.d/90-limine-enroll-config').rename(
-                    machine.host('/etc/boot/hooks/post.d/90-limine-enroll-config.disabled')
-                ),
+                machine.host(BOOT_HOOKS[1]).rename(machine.host(BOOT_HOOKS[1] + '.disabled')),
             ),
             # Another file sets the default command line too, so += would add its settings to the boot.
             '/etc/default/limine sets KERNEL_CMDLINE[default]= , which replaces what drop-ins add': lambda machine: (
@@ -480,6 +487,7 @@ class HibernationTests(unittest.TestCase):
             for failing, problem in (
                 ('enrol', '/boot/EFI/limine/limine_x64.efi does not hold the checksum of /boot/limine.conf'),
                 ('sign', "/boot/EFI/limine/limine_x64.efi is not signed with sbctl's keys"),
+                ('tear', "/boot/EFI/limine/limine_x64.efi is not signed with sbctl's keys"),
             ):
                 with self.subTest(failing=failing, last=last):
                     self.machine.hooks_fail, self.machine.hooks_last = {failing}, last
@@ -507,6 +515,26 @@ class HibernationTests(unittest.TestCase):
         changed, _notes = self.converge(1)
         self.assertTrue(changed)
         self.assertEqual(self.machine.host('/swap/swapfile').stat().st_size, GIB)
+        self.assertFalse(self.record()['creating'])
+        self.assertIn('/swap/swapfile', self.machine.swaps)
+
+    def test_an_unfinished_swap_file_makes_room_for_the_whole_one(self):
+        self.machine.partial = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.converge(2)
+        file = self.machine.host('/swap/swapfile')
+        os.truncate(file, 2 * GIB)  # mkswapfile had taken its space, and only the signature was missing
+        self.machine.partial = False
+
+        def with_free(gib):  # also after the removal: Btrfs counts what it frees at its next commit
+            return SCRIPT['converge'](
+                2, self.state, True, run=self.machine, root=self.root, free=lambda path: gib * GIB
+            )
+
+        with self.assertRaisesRegex(RuntimeError, '/ has 5.0 GiB free; a 2 GiB swap file needs 6'):
+            with_free(3)
+        self.assertTrue(file.exists())
+        self.assertTrue(with_free(4)[0])
         self.assertFalse(self.record()['creating'])
         self.assertIn('/swap/swapfile', self.machine.swaps)
 

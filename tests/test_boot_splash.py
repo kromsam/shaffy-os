@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -42,6 +43,7 @@ INSTALLED_CONF = (
     '[Daemon]\nUseSimpledrm=1\n#Theme=fade-in\n'
 )
 KERNELS = ('linux-cachyos', 'linux-cachyos-lts')
+BOOT_HOOKS = ('etc/boot/hooks/pre.d/10-limine-reset-enroll', 'etc/boot/hooks/post.d/90-limine-enroll-config')
 
 
 def png_size(data):
@@ -134,6 +136,8 @@ class FakeMachine:
                 raise RuntimeError('sbctl failed with status 1:\\nno EFI variables')
             return self.noise + json.dumps({'installed': self.keys})
         assert command[:3] == ('sbctl', 'verify', '--json'), command
+        if 'tear' in self.hooks_fail:  # as sbctl 0.18 does with a signed file that is cut short
+            raise RuntimeError('sbctl failed with status 2:\npanic: bytes.Buffer: truncation out of range')
         return self.noise + json.dumps([{'file_name': command[3], 'is_signed': 1}] if self.signed else None)
 
     def rebuilds(self):
@@ -285,16 +289,17 @@ class ConvergeTests(unittest.TestCase):
         self.assertEqual(tree(self.root), before)
 
     def boot_chain(self, esp='boot', default='ESP_PATH="/boot"\nENABLE_ENROLL_LIMINE_CONFIG=yes\n'):
-        """Limine's settings, its enrolment hook, limine.conf on the EFI system partition and sbctl."""
+        """Limine's settings, its two boot hooks, limine.conf on the EFI system partition and sbctl."""
         for name, text in (
             ('etc/default/limine', default),
-            ('etc/boot/hooks/post.d/90-limine-enroll-config', '#!/bin/sh\n'),
+            *((hook, '#!/bin/sh\n') for hook in BOOT_HOOKS),
             (f'{esp}/limine.conf', 'timeout: 5\n'),
             ('usr/bin/sbctl', ''),
         ):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text)
-        (self.root / 'etc/boot/hooks/post.d/90-limine-enroll-config').chmod(0o755)
+        for hook in BOOT_HOOKS:
+            (self.root / hook).chmod(0o755)
         self.machine.esp = esp
 
     def test_the_loader_must_start_the_rebuilt_images(self):
@@ -305,6 +310,7 @@ class ConvergeTests(unittest.TestCase):
             for failing, problem in (
                 ('enrol', '/boot/EFI/limine/limine_x64.efi does not hold the checksum of /boot/limine.conf'),
                 ('sign', "/boot/EFI/limine/limine_x64.efi is not signed with sbctl's keys"),
+                ('tear', "/boot/EFI/limine/limine_x64.efi is not signed with sbctl's keys"),
             ):
                 with self.subTest(failing=failing, last=last):
                     self.machine.hooks_fail, self.machine.hooks_last = {failing}, last
@@ -331,9 +337,9 @@ class ConvergeTests(unittest.TestCase):
 
     def test_both_scripts_that_rebuild_check_the_loader_alike(self):
         hibernation = runpy.run_path(str(ROOT / 'scripts/configure-hibernation.py'))
-        for name in ('limine_settings', 'limine_mkinitcpio', 'loader_problems', 'sbctl_json'):
+        for name in ('limine_settings', 'missing_boot_hooks', 'limine_mkinitcpio', 'loader_problems', 'sbctl_json'):
             self.assertEqual(inspect.getsource(hibernation[name]), inspect.getsource(SCRIPT[name]), name)
-        for name in ('LOADER', 'LOCK', 'UNBOOTABLE', 'LIMINE_CONFIG'):
+        for name in ('LOADER', 'LOCK', 'UNBOOTABLE', 'BOOT_HOOKS', 'LIMINE_CONFIG'):
             self.assertEqual(hibernation[name], SCRIPT[name], name)
 
     def test_a_check_reports_without_writing(self):
@@ -365,7 +371,8 @@ class ConvergeTests(unittest.TestCase):
             ('usr/bin/plymouth-set-default-theme', 'plymouth-set-default-theme is missing'),
             ('usr/bin/limine-mkinitcpio', 'limine-mkinitcpio is missing'),
             ('splash', 'has no splash'),
-            ('enrolment', 'no hook in /etc/boot/hooks/post.d/ runs limine-enroll-config'),
+            ('pre-hook', 'no hook in /etc/boot/hooks/pre.d/ runs limine-reset-enroll'),
+            ('post-hook', 'no hook in /etc/boot/hooks/post.d/ runs limine-enroll-config'),
         ):
             with self.subTest(missing=missing):
                 machine_root = self.root.with_name(missing.replace('/', '-'))
@@ -373,9 +380,10 @@ class ConvergeTests(unittest.TestCase):
                 self.machine = FakeMachine(machine_root)
                 if missing == 'splash':
                     (machine_root / 'proc/cmdline').write_text('quiet rw\n')
-                elif missing == 'enrolment':
-                    (machine_root / 'etc/default').mkdir(parents=True, exist_ok=True)
-                    (machine_root / 'etc/default/limine').write_text('ENABLE_ENROLL_LIMINE_CONFIG=yes\n')
+                elif missing.endswith('-hook'):
+                    self.root = machine_root
+                    self.boot_chain()
+                    (machine_root / BOOT_HOOKS[missing == 'post-hook']).unlink()
                 else:
                     (machine_root / missing).unlink()
                 self.root, before = machine_root, tree(machine_root)
@@ -394,7 +402,9 @@ class ConvergeTests(unittest.TestCase):
         self.machine.fail = True
         with self.assertRaisesRegex(RuntimeError, 'limine-mkinitcpio failed'):
             self.converge('shaffy-os')
-        self.assertEqual(self.record(), {'selected': 'shaffy-os', 'rebuild': True})
+        self.assertEqual(
+            self.record(), {'selected': 'shaffy-os', 'rebuild': True, 'replacing': 'cachyos-bootanimation'}
+        )
         self.machine.fail, self.machine.calls = False, []
         self.assertEqual(self.converge('shaffy-os'), (True, []))
         self.assertEqual(self.machine.rebuilds(), 1)
@@ -428,6 +438,19 @@ class ConvergeTests(unittest.TestCase):
         self.assertEqual(self.record(), {'selected': 'custom'})
         self.assertEqual(self.converge('shaffy-os'), (True, []))
         self.assertIn('Theme=shaffy-os\n', self.conf())
+
+    def test_a_change_of_theme_that_stopped_before_the_selection_goes_on_and_can_change_again(self):
+        conf = self.root / 'etc/plymouth/plymouthd.conf'
+        conf.write_text(INSTALLED_CONF.replace('cachyos-bootanimation', 'custom'))
+        self.converge('custom')
+        for theme in ('shaffy-os', 'cachyos-bootanimation'):
+            with mock.patch.dict(SCRIPT['Splash'].converge.__globals__, selecting=mock.Mock(side_effect=OSError)):
+                self.assertRaises(OSError, self.converge, 'shaffy-os')
+            self.assertIn('Theme=custom\n', self.conf())
+            self.assertEqual(self.converge(theme), (True, []))
+            self.assertIn(f'Theme={theme}\n', self.conf())
+            conf.write_text(INSTALLED_CONF.replace('cachyos-bootanimation', 'custom'))
+            self.converge('custom')
 
     def test_a_cachyos_update_reaches_the_copies_and_is_rebuilt(self):
         self.converge('shaffy-os')

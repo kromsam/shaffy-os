@@ -59,6 +59,7 @@ DEFAULTS = '/etc/default/limine'
 # /usr/lib/initcpio/post, where sbctl installs the hook that signs each kernel image.
 KERNEL_HOOK = '/etc/initcpio/post/sbctl'
 KEYS = '/var/lib/sbctl/keys'
+OWNER = '/var/lib/sbctl/GUID'  # the owner's UUID, under which sbctl enrols the keys
 SBCTL_CONFIG = '/etc/sbctl/sbctl.conf'
 FWUPD_EFI = '/usr/lib/fwupd/efi/fwupdx64.efi'
 FWUPD_SIGNED = FWUPD_EFI + '.signed'
@@ -87,7 +88,7 @@ LIMINE_CONFIG = (
     '/etc/limine-entry-tool.d/*.conf',
     '/etc/default/limine',
 )
-TOOLS = ('limine', 'limine-entry-tool', 'limine-mkinitcpio', 'limine-enroll-config')
+TOOLS = ('limine', 'limine-entry-tool', 'limine-mkinitcpio', 'limine-reset-enroll', 'limine-enroll-config')
 # The boot hooks that put a clean loader back before a regeneration and enrol and sign it after.
 BOOT_HOOKS = (('pre', 'limine-reset-enroll'), ('post', 'limine-enroll-config'))
 # limine.conf's options that name a file, and the ones Limine skips rather than refuses on a bad hash.
@@ -97,6 +98,9 @@ COSMETIC = ('wallpaper', 'term_font')
 CHAINLOAD = ('efi', 'efi_chainload')
 RESOURCE = re.compile(r'\$?boot\(\):/([^#]*)(?:#(.*))?')
 HASH = re.compile(r'[0-9a-fA-F]{128}')
+# Where the loader holds the checksum of limine.conf, all zeros while it holds none, as limine enroll-config
+# finds it.
+CHECKSUM = re.compile(rb'\+\+CONFIG_B2SUM_SIGNATURE\+\+([0-9a-f]{128})')
 HASHED = re.compile(r'.*#[0-9a-fA-F]{128}')
 COSMETIC_LINE = re.compile(
     r'(?mi)^(?P<head>[ \t]*(?:wallpaper|term_font)[ \t]*:[ \t]*\$?boot\(\):/)(?P<file>[^#\s]+)(?:#\S*)?[ \t]*$'
@@ -111,6 +115,12 @@ TPM_UNLOCK = (
     'the disk unlocks with the TPM (tpm2-device in /etc/crypttab): enrolling keys and turning Secure Boot on '
     'change what the TPM measures, so expect to type the passphrase at the next start, and enrol the TPM '
     'again afterwards with systemd-cryptenroll'
+)
+# The way out of an interrupted --prepare: CachyOS's tools take the checksum and the signature off the loader
+# before limine.conf changes, and such a loader starts whatever limine.conf holds, but not under Secure Boot.
+WAY_OUT = (
+    "if the machine does not start, turn Secure Boot off in the firmware's setup, start CachyOS and run "
+    '--prepare again (docs/MACHINE-SETUP.md#secure-boot)'
 )
 NO_MICROSOFT = (
     "Enrolling without Microsoft's keys: the firmware will then refuse everything Microsoft signed, "
@@ -131,7 +141,8 @@ def run(*command):
 
 
 def write(path, data, mode=None):
-    """Replace a file whole, keeping its mode unless given one: an interrupted write leaves the old one."""
+    """Replace a file whole, keeping its mode unless given one: an interrupted write leaves the old one, and
+    a finished one is on the disk before anything that follows from it."""
     if mode is None:
         mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     temporary = path.with_name(f'.{path.name}.new')
@@ -141,6 +152,16 @@ def write(path, data, mode=None):
         os.fsync(handle.fileno())
     os.chmod(temporary, mode)
     os.replace(temporary, path)
+    flush(path.parent)
+
+
+def flush(path):
+    """Have a file's content, or a folder's names, on the disk before anything that follows from them."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def assignments(text, section=None):
@@ -298,7 +319,14 @@ class SecureBoot:
         )
         if esp.rstrip('/') != ESP or (self.mount(ESP) or {}).get('fstype') != 'vfat':
             problems.append(f'the EFI system partition is not mounted at {ESP} (ESP_PATH {esp or "not found"})')
-        problems += [f'{name} is missing' for name in (CONFIG, LOADER) if not self.path(name).is_file()]
+        problems += [
+            f'{name} is missing: {remedy}'
+            for name, remedy in (
+                (CONFIG, 'sudo limine-mkinitcpio writes it'),
+                (LOADER, 'sudo limine-reset-enroll unpacks it from limine_x64.bak beside it'),
+            )
+            if not self.path(name).is_file()
+        ]
         problems += [
             f"{name} exists, and Limine reads it instead of {CONFIG}: remove it, as CachyOS's limine-install advises"
             for name in SHADOWING
@@ -319,9 +347,10 @@ class SecureBoot:
         problems = self.baseline()
         if not self.path('/usr/bin/sbctl').is_file():
             problems.append('sbctl is not installed: add it to packages.extra in the supplement and apply')
-        keydir = re.search(r'(?m)^\s*keydir:\s*["\']?([^"\'\s#]+)', self.read(SBCTL_CONFIG))
-        if keydir and keydir[1].rstrip('/') != KEYS:
-            problems.append(f'{SBCTL_CONFIG} keeps the keys in {keydir[1]}, while this tool expects them in {KEYS}')
+        for setting, what, usual in (('keydir', 'keys', KEYS), ('guid', "owner's UUID", OWNER)):
+            place = re.search(rf'(?m)^\s*{setting}:\s*["\']?([^"\'\s#]+)', self.read(SBCTL_CONFIG))
+            if place and place[1].rstrip('/') != usual:
+                problems.append(f'{SBCTL_CONFIG} keeps the {what} in {place[1]}, while this tool expects {usual}')
         if problems:
             raise RuntimeError(
                 'this machine is not the supported baseline, so nothing was changed:\n'
@@ -341,15 +370,23 @@ class SecureBoot:
         return bool(json.loads(self.run('sbctl', 'status', '--json')).get('installed'))
 
     def own_certificates(self):
-        """This machine's public certificates (DER) by firmware database, or None without keys. The
-        private keys are never read."""
+        """This machine's public certificates (DER) by firmware database, or None without a whole set of
+        keys: sbctl does not flush them, so a power cut can leave empty files. No private key is read."""
         found = {}
         for database, name in (('PK', 'PK'), ('KEK', 'KEK'), ('DB', 'db')):
-            pem = self.path(f'{KEYS}/{name}/{name}.pem')
-            if not pem.is_file():
+            key, pem = (self.path(f'{KEYS}/{name}/{name}.{kind}') for kind in ('key', 'pem'))
+            if not all(path.is_file() and path.stat().st_size for path in (key, pem)):
                 return None
-            found[database] = ssl.PEM_cert_to_DER_cert(pem.read_text())
+            try:
+                found[database] = ssl.PEM_cert_to_DER_cert(pem.read_text())
+            except ValueError:
+                return None
         return found
+
+    def has_owner(self):
+        """Whether sbctl has the owner's UUID. A power cut can leave the file empty as well, and sbctl then
+        takes that for the UUID."""
+        return bool(re.fullmatch(r'[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', self.read(OWNER).strip()))
 
     def unsafe_keys(self):
         """Private keys another user could read; from their metadata only."""
@@ -380,8 +417,11 @@ class SecureBoot:
         )
 
     def signed(self, name):
-        """Whether sbctl finds a file signed with this machine's db key."""
-        found = json.loads(self.run('sbctl', 'verify', '--json', name) or 'null') or []
+        """Whether sbctl finds a file signed with this machine's db key; it fails for one that is torn."""
+        try:
+            found = json.loads(self.run('sbctl', 'verify', '--json', name) or 'null') or []
+        except RuntimeError:
+            return False
         return any(item.get('file_name') == name and item.get('is_signed') == 1 for item in found)
 
     def database(self):
@@ -458,8 +498,18 @@ class SecureBoot:
         text = path.read_text(errors='replace')
         return 'ours' if text == KERNEL_HOOK_TEXT else 'inert' if inert(text) else 'other'
 
+    def enrolled_checksum(self):
+        """The checksum the loader holds, or None while it holds none."""
+        found = CHECKSUM.search(self.path(LOADER).read_bytes())
+        if not found:
+            raise RuntimeError(f'{LOADER} has no place for the checksum of {CONFIG}: it is damaged, or not Limine 12')
+        return None if set(found[1]) == {ord('0')} else found[1].decode()
+
     def boot_problems(self):
         """What keeps the boot chain from passing Limine's Secure Boot checks, once keys exist."""
+        missing = [name for name in (CONFIG, LOADER) if not self.path(name).is_file()]
+        if missing:
+            return [f'{name} is missing' for name in missing]
         problems = []
         if not self.signed(LOADER):
             problems.append(f"{LOADER} is not signed with this machine's db key")
@@ -468,7 +518,10 @@ class SecureBoot:
             problems.append(f'{DEFAULTS} does not set {" ".join(f"{k}={v}" for k, v in SETTINGS.items())}')
         conf = self.path(CONFIG).read_bytes()
         if hashlib.blake2b(conf).hexdigest().encode() not in self.path(LOADER).read_bytes():
-            problems.append(f'the loader does not hold the checksum of {CONFIG}: Limine would refuse to start')
+            problems.append(
+                f'the loader does not hold the checksum of {CONFIG}: with that of another one, Limine refuses to '
+                'start, and with none it starts without checking the boot files'
+            )
         found = self.hashes(conf.decode(errors='replace'))
         problems += [f'{CONFIG} names {value} without a hash: Limine would refuse it' for value in found['missing']]
         return problems + self.hash_problems(found)
@@ -507,8 +560,7 @@ class SecureBoot:
         target = self.copies / name.lstrip('/')
         if source.is_file() and not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(source.read_bytes())  # efivarfs files do not take copy2's metadata
-            os.chmod(target, 0o600)
+            write(target, source.read_bytes(), 0o600)  # efivarfs files do not take copy2's metadata
 
     @contextmanager
     def boot_lock(self):
@@ -555,14 +607,15 @@ class SecureBoot:
                 section='uefi_capsule',
             )
 
+        # Recorded first: an interrupted run finds it, and so does --check.
+        self.keep(preparing={'time': datetime.now(UTC).isoformat(timespec='seconds')})
         # Before the keys, so that no rebuild signs a kernel image from the moment they exist.
         if hook == 'absent':
             self.path(KERNEL_HOOK).parent.mkdir(parents=True, exist_ok=True)
             write(self.path(KERNEL_HOOK), KERNEL_HOOK_TEXT, 0o755)
             self.change(f'installed {KERNEL_HOOK}, which keeps sbctl from signing kernel images')
-        if not self.sbctl_installed():
-            print(self.run('sbctl', 'create-keys').strip(), flush=True)
-            self.change(f'created the keys in {KEYS}')
+        if own is None or not self.has_owner():
+            self.create_keys(own)
         unsafe = self.unsafe_keys()
         if unsafe:
             raise RuntimeError(f'private keys another user can read: {", ".join(unsafe)}; make them root-only (0400)')
@@ -570,40 +623,91 @@ class SecureBoot:
             self.copy(DEFAULTS)
             write(self.path(DEFAULTS), wanted)
             self.change(f'turned on configuration enrolment and file verification in {DEFAULTS}')
+        rebuild = bool(self.changes)
         with self.boot_lock():
             text = self.path(CONFIG).read_text()
             hashed = self.with_cosmetic_hashes(text)
             if hashed != text:
-                checked = hashlib.blake2b(text.encode()).hexdigest().encode() in self.path(LOADER).read_bytes()
-                self.copy(CONFIG)
-                self.copy(LOADER)
-                write(self.path(CONFIG), hashed)
+                self.replace_config(text, hashed)
                 self.change(f"hashed the boot menu's wallpaper in {CONFIG}")
-                if checked:
-                    # The loader checks limine.conf against its enrolled checksum: enrol the new one at once,
-                    # as /etc/limine-entry-tool.conf asks after every edit, rather than after the rebuild.
-                    self.run('limine-enroll-config')
-        if self.changes or self.boot_problems():
-            self.copy(CONFIG)
-            self.copy(LOADER)
-            print('Rebuilding the boot images with limine-mkinitcpio; its hooks enrol and sign the loader.', flush=True)
-            self.run('limine-mkinitcpio')
-            problems = self.boot_problems()
-            if problems:
-                raise RuntimeError(
-                    'after limine-mkinitcpio: '
-                    + '; '.join(problems)
-                    + '. Solve this and run --prepare again; until --check reports no problems, '
-                    + ('do not start the machine with Secure Boot on' if enrolled else 'do not enrol the keys')
-                )
-            self.change(f'enrolled {CONFIG} in the loader and signed it')
+        if rebuild or self.boot_problems():
+            self.rebuild(enrolled)
         if fwupd:
             self.sign_fwupd(fwupd_text, fwupd_wanted)
-        if self.changes or 'prepared' not in self.record:
-            self.keep(prepared={'time': datetime.now(UTC).isoformat(timespec='seconds'), 'changes': self.changes})
+        prepared = {'time': datetime.now(UTC).isoformat(timespec='seconds'), 'changes': self.changes}
+        self.keep(prepared=prepared if self.changes else self.record.get('prepared', prepared), preparing=None)
         if not enrolled:
             self.notes.append('next: --enroll, with the firmware still in Setup Mode')
         return bool(self.changes)
+
+    def create_keys(self, own):
+        """Make the keys, which the firmware does not hold yet, or only the owner's UUID beside a whole set.
+        What an interrupted run left of the keys moves aside: sbctl takes three folders for a whole set,
+        whatever is in them, and with fewer it writes over the keys that are there."""
+        keys = self.path(KEYS)
+        if own is None and keys.exists():
+            aside = f'{KEYS}-incomplete-{datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")}'
+            keys.rename(self.path(aside))
+            flush(keys.parent)
+            self.change(f'moved an incomplete set of keys to {aside}')
+        if not self.has_owner():
+            self.path(OWNER).unlink(missing_ok=True)
+        print(self.run('sbctl', 'create-keys').strip(), flush=True)
+        if self.own_certificates() is None or not self.has_owner():
+            raise RuntimeError(f"sbctl create-keys left no whole set of keys in {KEYS}, or no owner's UUID in {OWNER}")
+        for path in (*keys.rglob('*'), keys, self.path(OWNER), keys.parent):
+            flush(path)
+        self.change(f"wrote the owner's UUID in {OWNER}" if own else f'created the keys in {KEYS}')
+
+    def replace_config(self, old, new):
+        """Replace limine.conf under a loader that may hold its checksum, and would refuse to start with any
+        other: the loader loses its checksum first and gets the new one last, so that it starts at every moment
+        in between, though only with Secure Boot off. After a failure both are put back in the same order."""
+        self.copy(CONFIG)
+        self.copy(LOADER)
+        config, loader = self.path(CONFIG), self.path(LOADER)
+        before, clean = loader.read_bytes(), None
+        print(f'Replacing {CONFIG}: {WAY_OUT}.', flush=True)
+        try:
+            self.run('limine-reset-enroll')
+            if self.enrolled_checksum():  # the tool reports success even where it failed to unpack the loader
+                raise RuntimeError(f'limine-reset-enroll left a checksum in {LOADER}')
+            clean = loader.read_bytes()
+            write(config, new)
+            self.run('limine-enroll-config')
+        except BaseException as error:
+            if clean is not None:
+                write(loader, clean)
+                write(config, old)
+            write(loader, before)
+            raise RuntimeError(f'{CONFIG} and the loader are as they were before this run: {error}') from error
+
+    def rebuild(self, enrolled):
+        """Rebuild the boot images as a kernel update does, whose hooks enrol limine.conf and sign the loader."""
+        self.copy(CONFIG)
+        self.copy(LOADER)
+        print(
+            'Rebuilding the boot images with limine-mkinitcpio; its hooks enrol and sign the loader. Until that is '
+            f'done: {WAY_OUT}.',
+            flush=True,
+        )
+        failed = None
+        try:
+            self.run('limine-mkinitcpio')
+        except RuntimeError as error:
+            failed = error
+        problems = ([str(failed)] if failed else []) + self.boot_problems()
+        if problems:
+            advice = (
+                "do not restart; if you must, turn Secure Boot off in the firmware's setup first"
+                if enrolled
+                else 'do not enrol the keys'
+            )
+            raise RuntimeError(
+                f'after limine-mkinitcpio: {"; ".join(problems)}. Solve this and run --prepare again; until --check '
+                f'reports no problems, {advice}'
+            ) from failed
+        self.change(f'enrolled {CONFIG} in the loader and signed it')
 
     def sign_fwupd(self, text, wanted):
         """Sign fwupd's EFI program and register it with sbctl, which signs it again after each fwupd update."""
@@ -621,7 +725,7 @@ class SecureBoot:
         """Enrol this machine's keys, and Microsoft's unless told not to; return whether the firmware changed."""
         self.require_baseline()
         own = self.own_certificates()
-        if own is None or not self.sbctl_installed():
+        if own is None or not self.has_owner() or not self.sbctl_installed():
             raise RuntimeError('there are no keys to enrol yet: run --prepare first')
         hook = self.kernel_hook()
         problems = self.boot_problems() + ([f'{KERNEL_HOOK} is missing'] if hook == 'absent' else [])
@@ -720,7 +824,15 @@ class SecureBoot:
             own = self.own_certificates() if self.sbctl_installed() else None
             unsafe = self.unsafe_keys() if own else []
             problems += [f'{name} can be read by other users than root' for name in unsafe]
-            lines.append(f'Keys: in {KEYS}' if own else 'Keys: none yet; --prepare creates them')
+            if own and not self.has_owner():
+                problems.append(f"{OWNER} does not hold the owner's UUID, which sbctl needs to enrol; run --prepare")
+            lines.append(
+                f'Keys: in {KEYS}'
+                if own
+                else f'Keys: not a whole set in {KEYS}; --prepare moves it aside and creates new ones'
+                if self.path(KEYS).exists()
+                else 'Keys: none yet; --prepare creates them'
+            )
             keys = self.firmware_keys()
             ours = self.holds_ours(keys, own)
             others = sorted({name for db in keys for der, name in keys[db] if not own or der not in own.values()})
@@ -781,6 +893,11 @@ class SecureBoot:
             )
             if not signed or shim:
                 self.notes.append('fwupd cannot install firmware capsules under Secure Boot yet; --prepare sets it up')
+        if not baseline and not self.path(FALLBACK).is_file():
+            self.notes.append(
+                f'{FALLBACK} is missing, so nothing starts the machine should the power go while the loader is '
+                'written: sudo limine-install --fallback makes it'
+            )
         if own and self.unsigned_fallback():
             self.notes.append(
                 f"the firmware's fallback loader, {FALLBACK}, is Limine without your signature: should the firmware "
@@ -802,6 +919,8 @@ class SecureBoot:
         lines += [
             f'Recorded: {step} {self.record[step]["time"]}' for step in ('prepared', 'enrolled') if step in self.record
         ]
+        if 'preparing' in self.record:
+            problems.append(f'--prepare began at {self.record["preparing"]["time"]} and did not finish: run it again')
         if 'enrolling' in self.record:
             problems.append(f'an enrolment began at {self.record["enrolling"]["time"]} and was not recorded as done')
         return lines, problems

@@ -102,7 +102,8 @@ checkout:
    with `limine-mkinitcpio`, whose hooks enrol `limine.conf` in the loader and
    sign it. It then checks the result: the signature, the enrolled checksum,
    every hash on the EFI system partition, and that no file Limine loads lacks
-   one.
+   one. When a step fails before the rebuild, it puts the loader and
+   `limine.conf` back as they were.
 4. **Enrol.** `sudo /usr/bin/python3 scripts/configure-secure-boot.py --enroll`
    checks the preparation again and enrols your keys with sbctl, with
    Microsoft's beside them. If sbctl refuses because the firmware's variables
@@ -127,7 +128,8 @@ settings between `# BEGIN Managed by Shaffy OS: Secure Boot` and
 `# END Managed by Shaffy OS: Secure Boot` lines, and leaves lines that already
 set the same values alone. Before changing a file it copies it to
 `/var/lib/shaffy/secure-boot/before-<time>/`, readable by root only, and it
-records each step in `/var/lib/shaffy/secure-boot/secure-boot.json`. A step
+records each step in `/var/lib/shaffy/secure-boot/secure-boot.json`, its start
+included, so the check reports a step that did not finish. A step
 repeated changes nothing; after enrolment, `--prepare` restores its own files
 without Setup Mode.
 
@@ -146,19 +148,19 @@ will no longer trust. The tool copies the old lists to the same
 `before-<time>/` folder for reference, but cannot write them back. The private keys in `/var/lib/sbctl/keys/` are the only
 ones that sign for this firmware: they stay on the encrypted disk and out of
 every repository, and without them you start again from Setup Mode. The tool
-never deletes keys, never uses sbctl's `--firmware-builtin` (it can enrol
+never deletes keys: a set that an interrupted `--prepare` left incomplete moves
+to `keys-incomplete-<time>/` beside it, and new ones are made. It never uses sbctl's `--firmware-builtin` (it can enrol
 duplicate entries that ASUS and Gigabyte firmware then rejects), never clears
 the TPM, never reboots and never forces past sbctl's safeguards.
 
 **Recovery.** If the machine does not start with Secure Boot on, because the
 firmware reports a Secure Boot violation or Limine stops with an error, start
 the firmware's setup and turn Secure Boot off: the firmware then starts the
-loader whatever its signature, and your keys stay enrolled. Should Limine still
-stop, because `limine.conf` or a file it names no longer matches, start from
-the recovery medium and rebuild the boot images from there. Back in CachyOS,
-run the check, solve what it reports (often by running `--prepare` again), and
-turn Secure Boot on again. To return to the vendor's keys, use the firmware's
-option that restores the factory keys.
+loader whatever its signature, and your keys stay enrolled. If it still does
+not start, follow [an interrupted rebuild](#an-interrupted-rebuild). Back in
+CachyOS, run the check, solve what it reports (often by running `--prepare`
+again), and turn Secure Boot on again. To return to the vendor's keys, use the
+firmware's option that restores the factory keys.
 
 The firmware's fallback loader, `/boot/EFI/BOOT/BOOTX64.EFI`, is either
 Windows's boot manager or an unsigned copy of Limine, which CachyOS's tools do
@@ -181,6 +183,38 @@ Limine fallback.
   installed in `/usr/share/doc/limine/`. Limine 12 requires a hash on every
   file only under Secure Boot with a configuration checksum enrolled, and skips
   a wallpaper whose hash does not match instead of stopping.
+
+## An interrupted rebuild
+
+`power.hibernation`, the boot splash, `--prepare` and every kernel update
+rebuild the boot images with `limine-mkinitcpio`. The order of its steps keeps
+the machine startable when the power goes: the loader first loses the checksum
+of `limine.conf`, and with it its signature, then the images and `limine.conf`
+are replaced, and the new checksum and signature come last. Three things can
+still stand between you and the desktop, each with a way through:
+
+- **Secure Boot is on, and the firmware refuses the loader.** Between those
+  steps the loader has no signature. Turn Secure Boot off in the firmware's
+  setup and start CachyOS. A disk that the TPM unlocks asks for its passphrase.
+- **Limine reports a hash that does not match, for one kernel.** Its image was
+  only partly replaced. Choose the other kernel in the boot menu, or a snapshot
+  under it. This is why the baseline's second kernel, `linux-cachyos-lts`, is
+  worth keeping.
+- **The firmware does not find Limine, or Limine stops at the checksum of its
+  configuration.** The EFI system partition is FAT, which has no journal, and
+  CachyOS's tools write the loader in place, so the power can go while it is
+  half written. With Secure Boot off, choose the disk itself in the firmware's
+  boot menu: that starts the fallback loader, `/boot/EFI/BOOT/BOOTX64.EFI`,
+  which holds no checksum. The Secure Boot check notes when it is missing, and
+  `sudo limine-install --fallback` makes it, over Windows's one if that is
+  there. Without a fallback, start a recovery medium, mount the EFI system
+  partition, and unpack the clean loader that CachyOS keeps beside the other:
+  `sudo tar -xf limine_x64.bak` in its `EFI/limine` folder.
+
+Back in CachyOS, finish the work: apply again after an apply
+(`./bin/shaffy status` shows how), run `--prepare` again after `--prepare`, and
+otherwise run `sudo limine-mkinitcpio`. Turn Secure Boot on again when
+`sudo /usr/bin/python3 scripts/configure-secure-boot.py` reports no problems.
 
 ## Boot splash
 
@@ -228,7 +262,10 @@ value replaces it.
   loader again with your keys. `limine-mkinitcpio` fails for a hook only when
   that hook runs last, so the role then checks the loader's checksum and
   signature itself, and fails the apply with a request not to restart if either
-  is wrong. The role touches no keys and never reboots.
+  is wrong. It refuses to rebuild when enrolment is on and a boot hook that
+  resets or enrols the loader is missing. If the power goes meanwhile, see
+  [an interrupted rebuild](#an-interrupted-rebuild). The role touches no keys and
+  never reboots.
 - **Shaffy OS:** with `login.autologin`, the Plymouth prompt is the only
   password at start-up: SDDM starts Niri and the keyring opens with the same
   password ([login keyring](LOGIN-KEYRING.md)).
