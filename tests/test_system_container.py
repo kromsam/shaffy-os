@@ -75,6 +75,9 @@ class SystemContainerTests(unittest.TestCase):
     def test_the_desktop_prerequisites_and_groups_are_installed(self):
         self.assertEqual(self.results['desktop'].split(), ['grim', 'tesseract', 'localsend', 'restic', 'htop'])
 
+    def test_the_backup_client_works_with_a_real_restic(self):
+        self.assertEqual(self.results['home-backup'], 'code=0 OK')  # and nothing was skipped
+
     def test_a_jinja_shaped_setting_stays_literal_through_the_play(self):
         self.assertEqual(self.results['jinja-first'], 'literal')
         self.assertEqual(self.results['jinja-second'], 'literal')

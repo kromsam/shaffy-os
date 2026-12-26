@@ -75,6 +75,17 @@ done
 
 echo "RESULT desktop $(pacman -Q grim tesseract localsend restic htop 2>&1 | cut -d' ' -f1 | tr '\n' ' ')"
 
+# The backup client with the restic that the home_backup role installed.
+set +e
+output=$(run python3 -m unittest -v tests/test_home_backup.py 2>&1)
+code=$?
+set -e
+echo "RESULT home-backup code=${code} $(grep -E '^(OK|FAILED)' <<<"${output}")"
+[[ ${code} == 0 ]] || {
+  echo "${output}" | tail -60
+  exit 1
+}
+
 # Crash between record writes, then recover.
 for fault in after-pending after-root-pre-snapshots after-root-pending after-root-phase-start \
   after-root-phase-done after-play; do

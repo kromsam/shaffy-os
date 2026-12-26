@@ -696,6 +696,9 @@ class HomeApplyTests(unittest.TestCase):
         receipt.write_text(json.dumps({'status': 'verified', 'repository_id': '0123456789abcdef' * 4}) + '\n')
         applied = self.shaffy('apply', '--home')
         self.assertEqual(applied.returncode, 0, applied.stderr)
+        receipt.write_text(receipt.read_text().replace('}', ', "completed_at": "2026-01-02T03:04:05+00:00"}'))
+        status = self.shaffy('status', '--no-drift').stdout
+        self.assertRegex(status, r'Home backup: last verified 2026-01-0\d .* days ago\n  No later run is on record')
         self.assertEqual(
             sorted(p.name for p in wants.iterdir()),
             ['restic-home-backup.timer', 'restic-home-check.timer', 'restic-home-maintenance.timer'],

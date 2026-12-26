@@ -514,6 +514,7 @@ def integration(args):
 
 def status(args):
     """Report the binding, checkout, unfinished work, recent events and drift."""
+    from shaffy import backup
     from shaffy.records import RecordError, Records, disagreements, read_root_record, root_events
     from shaffy.source import release
 
@@ -631,6 +632,8 @@ def status(args):
         if not pending:
             for line in _integration_report():
                 print(line)
+        for line in backup.report(records.dir / 'home-backup', owned.get('backup', {}).get('state') == 'managed'):
+            print(line)
     if record and record['binding']['mode'] == 'supplement':
         for line in _profiles_status():
             print(line)
