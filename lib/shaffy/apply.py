@@ -286,16 +286,19 @@ class HomeApply:
         return {'uid': target['uid'], 'home': target['home']}
 
     def _prune(self, keep_op):
-        """Keep the runs of the newest completed operations; never an abandoned or unfinished one."""
+        """Keep the runs of the newest completed operations, the home's and the system's apart; never an
+        abandoned or unfinished one."""
         runs = Path(self.state) / 'runs'
         if not runs.is_dir():
             return
-        completed = {e['op'] for e in self.records.events() if e['event'] == 'phase-done'}
-        old = sorted(
-            (p for p in runs.iterdir() if p.is_dir() and p.name != keep_op and p.name in completed), reverse=True
-        )
-        for stale in old[KEEP_RUNS - 1 :]:
-            shutil.rmtree(stale, ignore_errors=True)
+        events = list(self.records.events())
+        for done in ('phase-done', 'complete'):  # what ends a home operation, and a system one
+            completed = {e['op'] for e in events if e['event'] == done}
+            old = sorted(
+                (p for p in runs.iterdir() if p.is_dir() and p.name != keep_op and p.name in completed), reverse=True
+            )
+            for stale in old[KEEP_RUNS - 1 :]:
+                shutil.rmtree(stale, ignore_errors=True)
 
     def _prepare(self, pending, description, folder):
         """All that comes before the first change to the home: the preflight, the pre snapshot and the copies.
