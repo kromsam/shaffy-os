@@ -1,15 +1,21 @@
 """Swap and resume for hibernation, against a fake CachyOS in a temporary root: Btrfs on LUKS, Limine
 and CachyOS's entry tool, whose commands act on the files there."""
 
+import contextlib
+import fcntl
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import re
 import runpy
+import shutil
 import stat
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = runpy.run_path(str(ROOT / 'scripts/configure-hibernation.py'))
@@ -54,7 +60,7 @@ class FakeMachine:
         self.store = root / '.subvolume-swap'  # what @swap holds while it is not mounted at /swap
         self.fail, self.skip, self.duplicate, self.partial = set(), set(), False, False
         self.hooks_fail, self.hooks_last, self.signed, self.keys = set(), True, False, True
-        self.esp, self.noise, self.status_fails = 'boot', '', False
+        self.esp, self.noise, self.status_fails, self.device_type = 'boot', '', False, 'crypt'
         self.cmdlines = {}
         files = {
             'etc/fstab': FSTAB,
@@ -141,6 +147,13 @@ class FakeMachine:
                 raise subprocess.CalledProcessError(1, command, '', 'no EFI variables')
             return self.noise + json.dumps({'installed': self.keys})
         assert command[:3] == ('sbctl', 'verify', '--json'), command
+        with open(self.root / 'run/lock/boot-partition.lock') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError('limine-snapper-sync could replace the loader while it is checked')
         return self.noise + json.dumps([{'file_name': command[3], 'is_signed': 1}] if self.signed else None)
 
     def mount_swap(self):
@@ -200,7 +213,7 @@ class FakeMachine:
                 return json.dumps({'filesystems': [{'target': target, **self.mounts[target]}]})
             case ('lsblk', *_, device):
                 assert device == DEVICE, device
-                return '253:0 crypt\n'
+                return f'253:0 {self.device_type}\n'
             case ('btrfs', 'subvolume', 'list', '/'):
                 return ''.join(
                     f'ID {256 + i} gen 9 top level 5 path {name}\n' for i, name in enumerate(self.subvolumes)
@@ -376,12 +389,32 @@ class HibernationTests(unittest.TestCase):
             'nothing in /etc/default/limine or a drop-in sets KERNEL_CMDLINE[default]': lambda machine: machine.host(
                 default
             ).write_text('ESP_PATH="/boot"\n'),
+            'spans several devices': lambda machine: machine.host(f'/sys/fs/btrfs/{UUID}/devices/dm-1').touch(),
+            'no limine.conf on the EFI system partition (/boot)': lambda machine: machine.host(
+                '/boot/limine.conf'
+            ).unlink(),
+            'no limine.conf on the EFI system partition (not found)': lambda machine: (
+                machine.host(default).write_text(f'KERNEL_CMDLINE[default]+="{BASE}"\n'),
+                machine.mounts['/boot'].update(fstype='ext4'),
+            ),
+            'no kernel package is installed': lambda machine: shutil.rmtree(machine.host('/usr/lib/modules')),
+            '/etc/snapper/configs/swap takes snapshots of /swap': lambda machine: machine.host(
+                '/etc/snapper/configs/swap'
+            ).write_text('SUBVOLUME="/swap"\n'),
+            '/swap is not mounted and is not an empty folder': lambda machine: (
+                machine.host('/swap').mkdir(),
+                machine.host('/swap/notes').touch(),
+            ),
+            '/swap is not mounted and is not an empty folder ': lambda machine: machine.host('/swap').symlink_to('run'),
+            '/swap is mounted from /dev/vdb1, not from the subvolume @swap': lambda machine: machine.mounts.update(
+                {'/swap': {'source': '/dev/vdb1', 'fstype': 'btrfs', 'fsroot': '/@swap', 'uuid': 'other'}}
+            ),
         }
         for message, change in cases.items():
             with self.subTest(message):
                 self.setUp()
                 change(self.machine)
-                with self.assertRaisesRegex(RuntimeError, re.escape(message)):
+                with self.assertRaisesRegex(RuntimeError, re.escape(message.strip())):
                     self.converge(1)
                 self.assertNothingWritten()
 
@@ -396,6 +429,7 @@ class HibernationTests(unittest.TestCase):
                 '/etc/default/limine',
                 f'ESP_PATH="/boot"\nKERNEL_CMDLINE[default]+="{BASE} resume_offset=1"\n',
             ),
+            f'/{DROPIN} sets resume= or resume_offset=': (f'/{DROPIN}', other),
             '/etc/kernel/cmdline sets resume= or resume_offset=': ('/etc/kernel/cmdline', f'{BASE} resume=/dev/vda2\n'),
             'the running boot has resume=/dev/vda2 (/proc/cmdline), which is not /swap/swapfile': (
                 '/proc/cmdline',
@@ -410,7 +444,31 @@ class HibernationTests(unittest.TestCase):
                 self.machine.host(name).write_text(text)
                 with self.assertRaisesRegex(RuntimeError, re.escape(message)):
                     self.converge(1)
-                self.assertNothingWritten(fstab=text if name == '/etc/fstab' else FSTAB)
+                self.assertEqual(self.read(name.lstrip('/')), text)
+                self.machine.host(name).write_text(FSTAB) if name == '/etc/fstab' else self.machine.host(name).unlink()
+                self.assertNothingWritten()
+
+    def test_a_boot_that_resumes_from_elsewhere_is_never_taken_for_ours(self):
+        self.converge(1)
+        self.machine.reboot()
+        self.assertFalse(self.converge(1)[0])
+        for name, value in {'resume': '8:2\n', 'resume_offset': '1\n'}.items():
+            with self.subTest(name):
+                file = self.machine.host(f'/sys/power/{name}')
+                ours = file.read_text()
+                file.write_text(value)
+                with self.assertRaisesRegex(RuntimeError, 'the running boot has resume='):
+                    self.converge(1)
+                file.write_text(ours)
+
+    def test_a_disk_that_is_not_encrypted_needs_no_hook_to_unlock_it(self):
+        self.machine.device_type = 'part'
+        config = self.machine.host('/etc/mkinitcpio.conf')
+        config.write_text('HOOKS=(base udev autodetect block filesystems)\n')
+        with self.assertRaisesRegex(RuntimeError, 'HOOKS lack systemd:'):
+            self.converge(1)
+        config.write_text('HOOKS=(base systemd autodetect block filesystems)\n')
+        self.assertTrue(self.converge(1)[0])
 
     def test_a_swap_set_up_by_hand_is_handed_over_and_adopted(self):
         machine = self.machine
@@ -458,6 +516,152 @@ class HibernationTests(unittest.TestCase):
         self.assertNothingWritten()
         self.assertEqual(self.machine.host('/swap/swapfile').stat().st_size, 2 * GIB)
 
+    def test_a_file_that_is_no_swap_file_of_ours_is_refused(self):
+        def link(machine):
+            machine.host('/swap/swapfile').unlink()
+            machine.host('/swap/swapfile').symlink_to('/dev/null')
+
+        cases = {
+            'is no swap file that Btrfs can resume from': lambda machine: machine.swapfiles.clear(),
+            'is not a regular file': link,
+            f'belongs to uid {os.geteuid()}, not root': lambda machine: mock.patch(
+                'os.geteuid', return_value=os.geteuid() + 1
+            ).start(),
+        }
+        for mounted in (True, False):
+            for message, change in cases.items():
+                if change is link and not mounted:
+                    continue  # refused as well, but /swap stays mounted; the next apply says the same
+                with self.subTest(message, mounted=mounted):
+                    self.setUp()
+                    self.machine.make_swap(1)
+                    change(self.machine)
+                    if not mounted:
+                        self.machine.reboot()
+                    before = self.machine.host('/swap/swapfile' if mounted else '.subvolume-swap/swapfile').lstat()
+                    self.machine.calls.clear()
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        self.converge(1)
+                    mock.patch.stopall()
+                    self.assertEqual('/swap' in self.machine.mounts, mounted)  # looked into and unmounted again
+                    file = self.machine.host('/swap/swapfile' if mounted else '.subvolume-swap/swapfile')
+                    self.assertEqual(file.lstat(), before)
+                    self.assertEqual(self.read('etc/fstab'), FSTAB)
+                    self.assertIsNone(self.record())
+
+    def test_a_disk_without_room_is_refused_before_the_subvolume_is_made(self):
+        for size, refused in ((6, True), (5, False)):
+            with self.subTest(size=size):
+                self.setUp()
+                if refused:
+                    with self.assertRaisesRegex(RuntimeError, '/ has 9.0 GiB free; a 6 GiB swap file needs 10'):
+                        self.converge(size)
+                    self.assertNothingWritten()
+                else:
+                    self.assertTrue(self.converge(size)[0])
+
+    def test_the_record_of_another_filesystem_is_refused(self):
+        self.converge(1)
+        record = {**self.record(), 'filesystem': 'other'}
+        (self.state / 'hibernation.json').write_text(json.dumps(record))
+        self.machine.calls.clear()
+        with self.assertRaisesRegex(RuntimeError, 'records another filesystem than the one of /'):
+            self.converge(1)
+        self.assertEqual((self.machine.writes(), self.record()), ([], record))
+
+    def test_a_check_with_an_unfinished_or_readable_swap_file_changes_nothing(self):
+        self.machine.partial = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.converge(1)
+        self.machine.partial = False
+        file = self.machine.host('/swap/swapfile')
+        for expected in (
+            'would remove the unfinished /swap/swapfile',
+            'would make /swap/swapfile readable by root only',
+        ):
+            before = {path: path.read_bytes() for path in self.root.rglob('*') if path.is_file()}
+            mode = file.stat().st_mode
+            self.machine.calls.clear()
+            changed, notes = self.converge(1, apply=False)
+            self.assertTrue(changed)
+            self.assertIn(expected, notes)
+            self.assertEqual(self.machine.writes(), [])
+            self.assertEqual({path: path.read_bytes() for path in self.root.rglob('*') if path.is_file()}, before)
+            self.assertEqual(file.stat().st_mode, mode)
+            self.converge(1)
+            self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+            file.chmod(0o644)
+
+    def test_the_boot_partition_is_found_without_a_setting(self):
+        default = self.machine.host('/etc/default/limine')
+        default.write_text(default.read_text().replace('ESP_PATH="/boot"\n', ''))
+        self.assertTrue(self.converge(1)[0])
+        self.assertEqual(self.resume_in_entries(), dict.fromkeys(KERNELS.values(), OURS))
+
+    def test_a_swap_file_smaller_than_the_memory_is_noted(self):
+        self.machine.host('/proc/meminfo').write_text(f'MemTotal:        {2 * 1024**2} kB\n')
+        note = '/swap/swapfile (1 GiB) is smaller than the memory (2.0 GiB)'
+        self.assertIn(note, self.converge(1)[1])
+        self.assertNotIn(note, self.converge(None)[1])
+        self.setUp()
+        self.assertFalse([line for line in self.converge(1)[1] if 'smaller than the memory' in line])
+
+    def test_a_setting_that_overrides_the_drop_in_later_is_named(self):
+        self.converge(1)
+        default = self.machine.host('/etc/default/limine')
+        default.write_text(f'KERNEL_CMDLINE[default]+="{BASE}"\nKERNEL_CMDLINE[linux-cachyos-lts]="{BASE}"\n')
+        with self.assertRaisesRegex(RuntimeError, f'linux-cachyos-lts gives no resume, not {" ".join(OURS)}: another'):
+            self.converge(1)
+
+    def test_malformed_markers_in_fstab_are_refused_by_both_directions(self):
+        begin, end = BLOCK.splitlines(keepends=True)[0], BLOCK.splitlines(keepends=True)[-1]
+        for text in (begin, end, end + begin, BLOCK + BLOCK):
+            self.machine.host('/etc/fstab').write_text(FSTAB + text)
+            for size in (1, None):
+                with self.subTest(text, size=size), self.assertRaisesRegex(RuntimeError, 'are malformed'):
+                    self.converge(size)
+                self.assertNothingWritten(fstab=FSTAB + text)
+
+    def test_what_a_run_changes_is_copied_and_systemd_and_the_mounts_are_left_in_order(self):
+        self.machine.host('/etc/fstab').write_text(FSTAB + BLOCK + '# after\n')
+        self.machine.calls.clear()
+        self.converge(1)
+        self.assertNotIn(('systemctl', 'daemon-reload'), self.machine.calls)  # the block was right already
+        self.assertIsNone(self.machine.top)
+        self.assertEqual(list((self.root / 'run').glob('shaffy-btrfs-*')), [])
+        shutil.rmtree(self.state / 'hibernation-copies')
+        dropin, conf = self.read(DROPIN), self.read('boot/limine.conf')
+        self.converge(None)
+        self.assertEqual(self.read('etc/fstab'), FSTAB + '# after\n')
+        self.assertIn(('systemctl', 'daemon-reload'), self.machine.calls)
+        [copies] = (self.state / 'hibernation-copies').iterdir()
+        self.assertEqual(stat.S_IMODE(copies.stat().st_mode), 0o700)
+        for name, text in {'etc/fstab': FSTAB + BLOCK + '# after\n', DROPIN: dropin, 'boot/limine.conf': conf}.items():
+            self.assertEqual((copies / name).read_text(), text, name)
+
+    def test_a_drop_in_of_someone_else_is_never_removed(self):
+        self.machine.host(f'/{DROPIN}').write_text('KERNEL_CMDLINE[default]+="nomodeset"\n')
+        self.assertEqual(self.converge(None), (False, []))
+        self.assertIsNotNone(self.read(DROPIN))
+
+    def test_the_command_checks_by_default_and_refuses_a_size_below_one(self):
+        calls = []
+
+        def converge(*arguments):
+            calls.append(arguments)
+            return True, ['would mount']
+
+        main = SCRIPT['main']
+        with mock.patch.dict(main.__globals__, converge=converge), contextlib.redirect_stdout(io.StringIO()) as out:
+            for arguments in ([], ['--check', '--swap-gib', '1'], ['--apply', '--swap-gib', '2', '--state-dir', '/s']):
+                self.assertEqual(main(arguments), 0)
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                main(['--swap-gib', '0'])
+        state = Path('/var/lib/shaffy')
+        self.assertEqual(calls, [(None, state, False), (1, state, False), (2, Path('/s'), True)])
+        self.assertEqual(out.getvalue(), 'note: would mount\nchanged: 1\n' * 3)
+        self.assertIn('--swap-gib must be at least 1', err.getvalue())
+
     def test_an_interrupted_regeneration_finishes_on_the_next_run(self):
         self.machine.fail = {'limine-mkinitcpio'}
         with self.assertRaises(subprocess.CalledProcessError):
@@ -502,6 +706,84 @@ class HibernationTests(unittest.TestCase):
         self.assertTrue(self.converge(1)[0])
         self.assertEqual([c for c in self.machine.calls if c[0] == 'sbctl'], [('sbctl', 'status', '--json')])
 
+    def test_the_loader_check_asks_only_for_what_this_machine_uses(self):
+        conf, loader = '/boot/limine.conf', '/boot/EFI/limine/limine_x64.efi'
+        checksum = hashlib.blake2b(b'timeout: 5').hexdigest()
+        other, signed = 'does not hold the checksum', 'is not signed'
+
+        def problems(enrolled, keys, verify, held=checksum, missing=None):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                files = {conf: 'timeout: 5', loader: f'limine {held}', '/usr/bin/sbctl': ''}
+                for name, text in files.items():
+                    if name != missing:
+                        (root / name.lstrip('/')).parent.mkdir(parents=True, exist_ok=True)
+                        (root / name.lstrip('/')).write_text(text)
+                answers = {'status': {'installed': keys}, 'verify': verify}
+                return SCRIPT['loader_problems'](
+                    lambda name: root / name.lstrip('/'),
+                    lambda *command: json.dumps(answers[command[1]]),
+                    conf,
+                    enrolled,
+                )
+
+        good = [{'file_name': loader, 'is_signed': 1}]
+        cases = {
+            'neither, whatever the loader holds': ((False, False, None, 'stale'), []),
+            'enrolled': ((True, False, None), []),
+            'enrolled, with a stale checksum': ((True, False, None, 'stale'), [other]),
+            'signed': ((False, True, good, 'stale'), []),
+            'unsigned': ((False, True, [{'file_name': loader, 'is_signed': 0}]), [signed]),
+            'another file is signed': ((False, True, [{'file_name': '/boot/other.efi', 'is_signed': 1}]), [signed]),
+            'both are wrong': ((True, True, None, 'stale'), [other, signed]),
+            'no loader': ((True, True, good, checksum, loader), [f'{loader} is missing']),
+            'no limine.conf': ((True, True, good, checksum, conf), [f'{conf} is missing']),
+        }
+        for name, (arguments, expected) in cases.items():
+            with self.subTest(name):
+                found = problems(*arguments)
+                self.assertEqual(len(found), len(expected), found)
+                for problem, words in zip(found, expected, strict=True):
+                    self.assertIn(words, problem)
+
+    def test_the_answer_of_sbctl_is_found_between_its_messages(self):
+        read = SCRIPT['sbctl_json']
+        for output, answer in {
+            '{"installed": true}': {'installed': True},
+            'no such file\n{\n  "installed": true\n}\ndone\n': {'installed': True},
+            '[warning] the ESP is not mounted\n[{"is_signed": 1}]\n': [{'is_signed': 1}],
+            'null\n': None,
+            ' \n': None,
+        }.items():
+            with self.subTest(output):
+                self.assertEqual(read(lambda *command, output=output: output, 'status'), answer)
+        with self.assertRaisesRegex(RuntimeError, 'sbctl verify --json printed no JSON:\npermission denied'):
+            read(lambda *command: 'permission denied\n', 'verify', '--json')
+
+    def test_only_the_file_the_limine_tools_read_it_from_turns_enrolment_on(self):
+        self.machine.host('/etc/limine-entry-tool.d/50-extra.conf').write_text(
+            'ENABLE_ENROLL_LIMINE_CONFIG=yes\nTARGET_OS_NAME="Drop-in"\nBOOT_ORDER="lts"\n'
+        )
+        settings = SCRIPT['limine_settings'](self.machine.host)
+        self.assertNotIn('ENABLE_ENROLL_LIMINE_CONFIG', settings)
+        self.assertEqual((settings['TARGET_OS_NAME'], settings['BOOT_ORDER']), ('Drop-in', '*, *lts'))
+        default = self.machine.host('/etc/default/limine')
+        default.write_text(default.read_text() + 'ENABLE_ENROLL_LIMINE_CONFIG=yes\n')
+        self.assertEqual(SCRIPT['limine_settings'](self.machine.host)['ENABLE_ENROLL_LIMINE_CONFIG'], 'yes')
+
+    def test_a_boot_hook_counts_when_it_runs_and_a_link_by_its_target(self):
+        missing = SCRIPT['missing_boot_hooks']
+        self.assertEqual(missing(self.machine.host), [])
+        hook = self.machine.host(BOOT_HOOKS[0])
+        hook.chmod(0o644)
+        self.assertEqual(missing(self.machine.host), ['no hook in /etc/boot/hooks/pre.d/ runs limine-reset-enroll'])
+        hook.unlink()
+        tool = self.machine.host('/usr/bin/limine-reset-enroll')
+        tool.write_text('#!/bin/sh\n')
+        tool.chmod(0o755)
+        hook.with_name('10-reset').symlink_to(tool)
+        self.assertEqual(missing(self.machine.host), [])
+
     def test_an_interrupted_swap_file_is_made_again(self):
         self.machine.partial = True
         with self.assertRaises(subprocess.CalledProcessError):
@@ -527,6 +809,13 @@ class HibernationTests(unittest.TestCase):
     def test_the_regenerated_entries_are_read_back(self):
         for change, message in (
             (lambda machine: machine.skip.add('linux-cachyos-lts'), 'linux-cachyos-lts has no resume'),
+            (
+                lambda machine: (
+                    machine.host('/etc/machine-id').write_text('f' * 32 + '\n'),
+                    machine.host('/etc/os-release').write_text('NAME="Another"\n'),
+                ),
+                'no kernel entry of this machine in /boot/limine.conf',
+            ),
             (lambda machine: setattr(machine, 'duplicate', True), f'linux-cachyos has resume=UUID={UUID} resume=UUID'),
         ):
             with self.subTest(message):

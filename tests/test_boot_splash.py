@@ -3,11 +3,12 @@ installs and selects a theme, against a fake CachyOS whose Plymouth and limine-m
 root; and the role that runs it."""
 
 import configparser
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import inspect
 import io
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -210,9 +212,41 @@ class SettingTests(unittest.TestCase):
                         load(ROOT, supplement=directory)
 
     def test_the_script_takes_only_a_theme_name(self):
-        for value in ('../etc', 'a/b', '', '-x'):
-            with self.subTest(value=value), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
-                SCRIPT['main'](['--theme', value])
+        converged = []
+
+        class Splash:
+            notes = ('would select',)
+
+            def __init__(self, root, state, apply, run, source):
+                converged.append((root, state, apply, source))
+
+            def converge(self, theme):
+                converged.append(theme)
+                return True
+
+        main = SCRIPT['main']
+        with mock.patch.dict(main.__globals__, Splash=Splash):
+            for value in ('../etc', 'a/b', '', '-x'):
+                with (
+                    self.subTest(value=value),
+                    redirect_stderr(io.StringIO()) as err,
+                    self.assertRaises(SystemExit),
+                ):
+                    main([f'--theme={value}', '--source', '/files'])
+                self.assertIn('is not a Plymouth theme name', err.getvalue())
+            self.assertEqual(converged, [])
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(['--theme', 'spinner', '--source', '/files']), 0)
+                main(['--theme', 'spinner', '--source', '/files', '--apply', '--state-dir', '/state'])
+        self.assertEqual(out.getvalue(), 'note: would select\nchanged: 1\n' * 2)
+        files = Path('/files')
+        self.assertEqual(converged[0], (Path('/'), Path('/var/lib/shaffy'), False, files))
+        self.assertEqual(converged[1:], ['spinner', (Path('/'), Path('/state'), True, files), 'spinner'])
+
+    def test_a_command_that_fails_stops_the_script_with_what_it_printed(self):
+        self.assertEqual(SCRIPT['run']('echo', 'fine'), 'fine\n')
+        with self.assertRaisesRegex(RuntimeError, 'sh failed with status 3:\nno space'):
+            SCRIPT['run']('sh', '-c', 'echo no space >&2; exit 3')
 
 
 class SelectionTests(unittest.TestCase):
@@ -222,6 +256,9 @@ class SelectionTests(unittest.TestCase):
             SCRIPT['selection']('# Administrator customizations go in this file\n#[Daemon]\n#Theme=fade-in\n')
         )
         self.assertIsNone(SCRIPT['selection']('[Other]\nTheme=spinner\n'))
+        self.assertIsNone(SCRIPT['selection']('[Daemon]\nTheme\n'))
+        self.assertIsNone(SCRIPT['selection']('[Daemon]\nTheme=\n'))
+        self.assertEqual(SCRIPT['selection']('[Other]\nTheme=a\n[Daemon] # b\n Theme = c=d # e # f\n'), 'c=d')
 
     def test_selecting_changes_the_theme_line_only(self):
         selecting = SCRIPT['selecting']
@@ -232,6 +269,15 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selecting(package, 'shaffy-os'), '[Daemon]\nTheme=shaffy-os\n' + package)
         self.assertEqual(selecting('[Daemon]\nShowDelay=0\n', 'spinner'), '[Daemon]\nTheme=spinner\nShowDelay=0\n')
         self.assertEqual(selecting('', 'spinner'), '[Daemon]\nTheme=spinner\n')
+        other = '[Other]\nTheme=a\n'
+        self.assertEqual(
+            selecting(f'{other}[Daemon]\nTheme\n[Daemon] # b # c\n Theme = d\n', 'spinner'),
+            f'{other}[Daemon]\nTheme\n[Daemon] # b # c\nTheme=spinner\n',
+        )
+        self.assertEqual(
+            selecting(f'{other}[Daemon]\nTheme\n[Daemon]\n', 'spinner'),
+            f'{other}[Daemon]\nTheme=spinner\nTheme\n[Daemon]\n',
+        )
 
 
 class ConvergeTests(unittest.TestCase):
@@ -387,6 +433,60 @@ class ConvergeTests(unittest.TestCase):
                     self.converge('shaffy-os')
                 self.assertEqual((tree(machine_root), self.machine.calls), (before, []))
                 self.assertFalse(self.state.exists())
+
+    def test_a_theme_that_cannot_be_shown_or_written_is_refused_before_anything_is_written(self):
+        own, plymouth = self.root / THEMES / 'shaffy-os', self.root / 'usr/lib/plymouth'
+        theme_file = self.root / THEMES / 'custom/custom.plymouth'
+        for theme, change, message in (
+            ('shaffy-os', lambda: own.symlink_to('cachyos'), 'shaffy-os is not a folder'),
+            ('shaffy-os', lambda: (own.unlink(), own.touch()), 'shaffy-os is not a folder'),
+            ('spinner', (plymouth / 'two-step.so').unlink, 'spinner needs the Plymouth plugin two-step.so'),
+            ('custom', lambda: theme_file.write_text('[Plymouth Theme]\n'), 'names no ModuleName'),
+        ):
+            change()
+            before = tree(self.root)
+            with self.subTest(message), self.assertRaisesRegex(RuntimeError, message):
+                self.converge(theme)
+            self.assertEqual((tree(self.root), self.machine.calls), (before, []))
+            self.assertFalse(self.state.exists())
+
+    def test_without_a_configuration_file_one_is_made(self):
+        shutil.rmtree(self.root / 'etc/plymouth')
+        self.assertEqual(self.converge('spinner'), (True, []))
+        self.assertEqual(self.conf(), '[Daemon]\nTheme=spinner\n')
+
+    def test_one_file_that_differs_is_put_right_and_rebuilt(self):
+        self.converge('shaffy-os')
+        folder = self.root / THEMES / 'shaffy-os'
+        for change, note in (
+            ((folder / 'lock.png').unlink, 'would install lock.png in {}/shaffy-os'),
+            ((folder / 'stale.png').touch, 'would remove stale.png from {}/shaffy-os'),
+        ):
+            with self.subTest(note):
+                change()
+                rebuild = 'would rebuild the boot images with limine-mkinitcpio'
+                self.machine.calls = []
+                changed, notes = self.converge('shaffy-os', apply=False)
+                self.assertEqual((changed, notes), (True, [note.format(SCRIPT['THEMES']), rebuild]))
+                self.assertEqual(self.converge('shaffy-os'), (True, []))
+                self.assertEqual(self.machine.rebuilds(), 1)
+                self.assertEqual(self.converge('shaffy-os'), (False, []))
+
+    def test_the_theme_is_readable_by_everyone_whatever_the_umask(self):
+        before = os.umask(0o077)
+        self.addCleanup(os.umask, before)
+        self.converge('shaffy-os')
+        folder = self.root / THEMES / 'shaffy-os'
+        self.assertEqual(oct(folder.stat().st_mode & 0o777), '0o755')
+        self.assertEqual({oct(p.stat().st_mode & 0o777) for p in folder.iterdir()}, {'0o644'})
+        [copies] = (self.state / 'boot-splash-copies').iterdir()
+        self.assertEqual(oct(copies.stat().st_mode & 0o777), '0o700')
+
+    def test_a_check_does_not_take_over_a_selection_that_is_already_right(self):
+        conf = self.root / 'etc/plymouth/plymouthd.conf'
+        conf.write_text(INSTALLED_CONF.replace('cachyos-bootanimation', 'custom'))
+        self.assertEqual(self.converge('custom', apply=False), (False, []))
+        self.assertFalse(self.state.exists())
 
     def test_without_cachyos_theme_shaffy_os_is_refused(self):
         shutil.rmtree(self.root / THEMES / 'cachyos')
