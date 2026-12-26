@@ -91,5 +91,9 @@ if ((live)); then
   # The kernel and a login prompt on the serial console, which run-vm.sh --headless logs.
   sed -i 's/^\(KERNEL_CMDLINE\[default\]="[^"]*\)"/\1 console=tty0 console=ttyS0,115200"/' "${target}/etc/default/limine"
   sed -i 's/^\(\s*cmdline: .*\)$/\1 console=tty0 console=ttyS0,115200/' "${target}/boot/limine.conf"
+  # Without a default entry Limine selects the first, the folder of the kernels, and waits in its
+  # menu for a key. The second is the kernel.
+  grep -q '^default_entry:' "${target}/boot/limine.conf" \
+    || sed -i 's/^timeout: .*/&\ndefault_entry: 2/' "${target}/boot/limine.conf"
 fi
 echo "vm-post-install: sshd is enabled and the host's key may log in as ${account}"
