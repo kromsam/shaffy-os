@@ -230,9 +230,11 @@ user record does not know, for example after the home was reinstalled, is
 refused until `supplement attach --adopt-system-record` recognises it
 ([binding](SUPPLEMENT.md#binding)).
 
-Adopting requires equal `target.uid`, `target.home`, `binding.mode` and
-`supplement_id`, moves the root binding when only the path differs, sets
-`system.bound`, and refuses while root holds an operation. It applies nothing.
+Adopting requires equal `target.uid` and `target.home`, moves the root binding
+when the supplement's path differs, sets `system.bound`, and refuses while root
+holds an operation. A root record of another `supplement_id`, or of `--none`,
+also needs `--new-id`, for a home restored to before the supplement changed. It
+applies nothing.
 
 ## Capture
 
@@ -647,7 +649,7 @@ command for each situation:
 | The root journal shows the operation started, but the root record no longer holds it | The root record was replaced or removed. A restored `/` takes the journal back with it, so that alone never leaves this. | `apply --resume` refuses. Review the system against the pre snapshots, then `apply --abandon` clears the user side. |
 | Root holds an operation the user record does not | `/` was rolled back to a moment root held it, or the user record was lost with a restored home. Every new apply refuses. | `apply --system --abandon`, which works from the root record alone and leaves an unfinished home operation as it is. `attach --adopt-system-record` refuses until then. |
 | The system is bound, but there is no root record | `/` was rolled back to before the first system apply, or reinstalled. | `apply --system` writes it again. A home apply refuses until then. |
-| A root record the user record does not know | `/home` was restored to before the first system apply completed, or reinstalled. Every new apply refuses. | `supplement attach --adopt-system-record`. |
+| A root record the user record does not know | `/home` was restored to before the first system apply completed, or reinstalled. Every new apply refuses. | `supplement attach --adopt-system-record`, with `--new-id` when the root record is of another supplement and this one is to stay. |
 | The two records name another binding | A rebind stopped between root's step and the user's, or `/` or `/home` was restored to before one. Every new apply refuses. | `supplement rebind --path` with the supplement in use now moves both. |
 | An integration left changing by an abandoned operation | Its ledger entry still carries that operation's transition. | `integration NAME adopt` if it is active and wanted, or `integration NAME release`. |
 

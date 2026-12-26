@@ -268,6 +268,30 @@ class WayOutTests(RecoveryTests):
         self.assertIn('no unfinished system operation', self.shaffy('apply', '--system', '--abandon', code=1))
         way_out(self.machine, 'ada')
 
+    def test_a_home_from_before_the_supplement_changed_takes_the_root_record_along(self):
+        # `/home` goes back to while the first apply ran, under the supplement that another has replaced since.
+        self.applied()
+        first = self.machine.snapshots('home')[0]
+        self.machine.set('ada', supplement_id='another-desktop')
+        self.shaffy('supplement', 'rebind', '--path', str(self.machine.supplement('ada')), '--new-id')
+        self.machine.roll_back(first)
+        self.shaffy('apply', '--resume')
+        restored = self.machine.save()
+        way_out(self.machine, 'ada')
+        self.assertEqual(self.machine.root_record('ada')['binding'], self.machine.record('ada')['binding'])
+        # The same, with the state folder lost as well.
+        self.machine.restore(restored)
+        (self.machine.state('ada') / 'binding.json').unlink()
+        way_out(self.machine, 'ada')
+        # Without --new-id nothing moves.
+        self.machine.restore(restored)
+        before = self.machine.root_record('ada')
+        path = str(self.machine.supplement('ada'))
+        refused = self.shaffy('supplement', 'attach', '--supplement', path, '--adopt-system-record', code=1)
+        self.assertIn('another-desktop', refused)
+        self.assertEqual(self.machine.root_record('ada'), before)
+        self.assertFalse(self.machine.record('ada')['system']['bound'])
+
     def test_a_binding_moves_without_a_root_record(self):
         self.applied()
         self.machine.roll_back(self.machine.snapshots('root')[0])

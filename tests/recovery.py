@@ -523,6 +523,10 @@ class _Chezmoi:
 NAMED = (
     # What a message names, and the command a person then types.
     (r'apply --system --abandon', ('apply', '--system', '--abandon')),
+    (
+        r'--adopt-system-record --new-id',
+        ('supplement', 'attach', '--supplement', '{supplement}', '--adopt-system-record', '--new-id'),
+    ),
     (r'--adopt-system-record', ('supplement', 'attach', '--supplement', '{supplement}', '--adopt-system-record')),
     (r'supplement rebind.*--new-id', ('supplement', 'rebind', '--path', '{supplement}', '--new-id')),
     (r'supplement rebind', ('supplement', 'rebind', '--path', '{supplement}')),
