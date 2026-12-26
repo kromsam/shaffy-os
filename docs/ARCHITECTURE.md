@@ -899,11 +899,11 @@ installed CachyOS guest.
 CI installs the declared mise controller and Galaxy collections before the
 self-test, so playbook syntax and settings transport are checked there too.
 A separate job exercises real package operations, the verified AUR build route
-and recovery between root and user record writes in a disposable container. In
-a second one, which systemd runs, it applies the whole `site.yml` twice with
-the settings the roles read and twice without them; what that leaves out is
-listed with its reason in `tests/test_roles_container.py`. Both use the test
-snapshot adapter; the VM validation still supplies evidence for real snapper,
+and recovery between root and user record writes in a disposable container.
+Another job applies the whole `site.yml` in a container that systemd runs,
+twice with the settings the roles read and twice without them; what that leaves
+out is listed with its reason in `tests/test_roles_container.py`. Both use the
+test snapshot adapter; the VM validation still supplies evidence for real snapper,
 boot, graphical sessions and hardware. The same checks run every week on the
 last release, then with every public package and the current AUR recipes.
 `chezmoi --destination` alone would not isolate the render, because

@@ -18,7 +18,11 @@ recipes=(docker-rootless-extras ttf-ms-fonts) # every AUR recipe of defaults/pac
 pacman -Syu --needed --noconfirm mise uv chezmoi python-yaml python-jsonschema snapper git base-devel \
   bubblewrap xdg-user-dirs sudo wayland libxkbcommon btrfs-progs dosfstools >/dev/null
 
-# The machine's own file systems. A loop device needs a Docker that runs as root.
+# The machine's own file systems. A loop device needs a Docker that runs as root, and a node here,
+# where no udev makes one for the device the kernel hands out.
+for number in {0..31}; do
+  [[ -e /dev/loop${number} ]] || mknod "/dev/loop${number}" b 7 "${number}" 2>/dev/null || break
+done
 mounted() { [[ $(findmnt -no FSTYPE "$1") == "$2" ]]; }
 if ! mounted /home btrfs; then
   truncate -s 20G /var/home.img && mkfs.btrfs -q /var/home.img && mount -o loop /var/home.img /home
