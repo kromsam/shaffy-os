@@ -25,4 +25,4 @@ power:
     action_percent: 4
 tailnet:
   login_server: "https://headscale.example.invalid"
-  address: 100.64.0.1  # the first one Headscale gives out
+  address: 198.51.100.1  # the first one Headscale gives out

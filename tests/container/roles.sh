@@ -57,7 +57,7 @@ server_url: http://127.0.0.1:8080
 listen_addr: 127.0.0.1:8080
 disable_check_updates: true
 noise: {private_key_path: /var/lib/headscale/noise_private.key}
-prefixes: {v4: 100.64.0.0/10}
+prefixes: {v4: 198.51.100.0/24}
 derp:
   urls: []
   server:
