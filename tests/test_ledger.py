@@ -9,11 +9,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shaffy import ledger
 from shaffy.records import RecordError
+from support import disk_order
 
 LINK = {'kind': 'wants-link', 'unit': 'a.service', 'link': '~/.config/systemd/user/default.target.wants/a.service'}
 ENTRY = {'kind': 'autostart', 'path': '~/.config/autostart/A.desktop'}
+KEY = {'kind': 'config-key', 'file': '~/.config/a.ini', 'keys': ['a']}
 
 
 def integration(state, activation=(LINK, ENTRY), scope='home'):
@@ -43,6 +46,99 @@ class LedgerTests(unittest.TestCase):
         self.book.path.write_text('{"ledger_version": 1, ')
         with self.assertRaises(RecordError):
             self.book.read()
+
+    def test_a_write_is_on_the_disk_before_its_name_and_a_failed_one_changes_nothing(self):
+        data = {'ledger_version': 1, 'integrations': {}}
+        with disk_order() as order:
+            self.book.write(data)
+        folder = self.book.path.parent
+        self.assertEqual(order, [('sync', self.book.path.read_text()), ('rename', 'ledger.json'), ('sync', folder)])
+        self.assertEqual(oct(folder.stat().st_mode & 0o777), '0o700')
+        with self.assertRaises(TypeError):
+            self.book.write({**data, 'integrations': object()})
+        self.assertEqual(self.book.read(), data)
+        self.assertEqual(list(folder.iterdir()), [self.book.path])
+
+    def test_every_integration_is_planned_whatever_the_ones_before_it_need(self):
+        (self.home / '.config').mkdir()
+        (self.home / '.config/a.ini').touch()
+        (self.home / '.config/present.desktop').touch()
+        present = {'kind': 'autostart', 'path': '~/.config/present.desktop'}
+        absent = {'kind': 'autostart', 'path': '~/.config/absent.desktop'}
+        unmet = {'file': '~/.config/a.ini', 'line': 'Path=x', 'hint': 'close the program first'}
+
+        def entry(state, *activation, transition=None):
+            return {'scope': 'home', 'state': state, 'activation': list(activation), 'transition': transition}
+
+        def moving(op):
+            return entry('managed', LINK, transition={'op': op, 'to': 'disabled', 'remaining': [LINK]})
+
+        cases = {
+            # name: (the settings, the ledger, a part of the problem or the transition as (to, activation, remaining))
+            'a-system': (integration('managed', scope='system'), None, None),
+            'b-dropped': (None, entry('managed', LINK), 'no longer in defaults/integrations.yml'),
+            'c-abandoned': (integration('managed'), moving('op0'), 'left changing by abandoned operation op0'),
+            'd-unnamed': (integration(None), entry('managed', LINK), 'the settings no longer name it'),
+            'e-unnamed-off': (integration(None), entry('disabled', LINK), None),
+            'f-resumed': (integration('disabled'), moving('op1'), ('disabled', [LINK], [LINK])),
+            'g-taken': (
+                integration('managed', (LINK, present)),
+                entry('managed', LINK),
+                'already present but not owned',
+            ),
+            'h-active': (integration('managed', (KEY,)), None, 'review it, then run ./bin/shaffy integration h-active'),
+            'i-active-unready': (
+                {**integration('managed', (KEY,)), 'adopt_requires': unmet},
+                None,
+                'close the program first, then ./bin/shaffy integration i-active-unready adopt',
+            ),
+            'j-waits': ({**integration('managed', (absent,)), 'activate_requires': unmet}, None, None),
+            'k-waits-again': (
+                {**integration('managed', (absent,)), 'activate_requires': unmet},
+                entry('disabled', absent),
+                None,
+            ),
+            'l-new': (integration('managed', (absent,)), None, ('managed', [absent], [])),
+            'm-back': (
+                integration('managed', (present, KEY)),
+                entry('disabled', present, KEY),
+                ('managed', [present, KEY], []),
+            ),
+            'n-off': (
+                integration('disabled', (absent, KEY, present)),
+                entry('managed', absent, KEY),
+                ('disabled', [absent, KEY], [absent]),
+            ),
+            'o-grown': (
+                integration('managed', (absent, KEY)),
+                entry('managed', LINK, KEY),
+                ('managed', [absent, KEY], [LINK]),
+            ),
+            'p-released': (integration('released'), entry('managed', LINK, KEY), ('released', [], [])),
+        }
+        problems, transitions, deferred = ledger.plan(
+            {name: settings for name, (settings, _, _) in cases.items() if settings},
+            {'integrations': {name: owned for name, (_, owned, _) in cases.items() if owned}},
+            self.home,
+            'op1',
+        )
+        expected = [(name, want) for name, (_, _, want) in cases.items() if isinstance(want, str)]
+        self.assertEqual(len(problems), len(expected), problems)
+        for (name, want), problem in zip(expected, problems, strict=True):
+            self.assertIn(f'integration {name} ', problem)
+            self.assertIn(want, problem)
+        self.assertEqual(
+            [(t['name'], (t['to'], t['activation'], t['remaining'])) for t in transitions],
+            [(name, want) for name, (_, _, want) in cases.items() if isinstance(want, tuple)],
+        )
+        self.assertEqual(sorted(deferred), ['j-waits', 'k-waits-again'])
+
+    def test_a_required_line_is_found_whatever_its_indentation(self):
+        needs = {'adopt_requires': {'file': '~/a.ini', 'line': 'Path=x', 'hint': 'close the program first'}}
+        self.assertIn("~/a.ini does not hold 'Path=x' yet", ledger.adoptable(needs, self.home))
+        (self.home / 'a.ini').write_text('[Profile0]\n  Path=x\n')
+        self.assertIsNone(ledger.adoptable(needs, self.home))
+        self.assertIsNone(ledger.adoptable({}, self.home))
 
     def test_system_integrations_are_left_to_the_system_operation(self):
         result = ledger.plan({'x': integration('managed', scope='system')}, {'integrations': {}}, self.home, 'op1')
@@ -162,6 +258,34 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(([t['to'] for t in transitions], deferred), (['managed'], {}))
         unresolved = {**gated, 'activate_requires': {**gated['activate_requires'], 'json': {'repository_id': None}}}
         self.assertIn('a', ledger.plan({'a': unresolved}, {'integrations': {}}, self.home, 'op1')[2])
+        receipt.write_text('{"status": "verified"}')  # a receipt without the identity matches no unresolved one
+        self.assertIn('a', ledger.plan({'a': unresolved}, {'integrations': {}}, self.home, 'op1')[2])
+
+    def test_finishing_settles_each_transition_of_its_own_operation(self):
+        self.activate()
+        book = {'integrations': {}}
+        for name, link in (('a', LINK), ('b', ENTRY), ('c', LINK), ('d', LINK)):
+            ledger.adopt(book, name, integration('managed', (link,)), 'op0')
+        for name, op, to in (('b', 'op1', 'disabled'), ('c', 'op0', 'disabled'), ('d', 'op1', 'released')):
+            book['integrations'][name]['transition'] = {'op': op, 'to': to, 'remaining': []}
+        book['integrations']['b']['transition']['remaining'] = [ENTRY]
+        ledger.expand(ENTRY['path'], self.home).unlink()  # a crash came between this and the ledger's write
+        self.assertEqual(ledger.removals([{'remaining': [ENTRY]}], self.home), [])
+        self.assertEqual(
+            ledger.finish(book, 'op1', self.home, lambda data: None), [('b', 'disabled'), ('d', 'released')]
+        )
+        self.assertEqual(
+            {name: entry['state'] for name, entry in book['integrations'].items()},
+            {'a': 'managed', 'b': 'disabled', 'c': 'managed'},
+        )
+        self.assertEqual(book['integrations']['c']['transition']['op'], 'op0')
+
+    def test_only_what_became_managed_in_this_operation_is_started(self):
+        book = {'integrations': {}}
+        for name, state, op in (('a', 'disabled', 'op1'), ('b', 'managed', 'op0'), ('c', 'managed', 'op1')):
+            record = {**LINK, 'unit': f'{name}.service'}
+            ledger.adopt(book, name, integration('managed', (KEY, record)), op)['integrations'][name]['state'] = state
+        self.assertEqual(ledger.units_to_start(book, 'op1'), ['c.service'])
 
     def test_a_managed_entry_follows_a_changed_catalogue(self):
         owned = ledger.adopt({'integrations': {}}, 'a', integration('managed', activation=(LINK,)), 'op0')
