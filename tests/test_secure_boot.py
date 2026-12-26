@@ -1033,6 +1033,13 @@ class CheckTests(SecureBootCase):
                 }  # as if enrolled by hand without them
                 self.assertTrue(any('refuses Windows' in p for p in self.check()[1]))
 
+    def test_windows_raises_no_alarm_where_it_starts_or_is_not_there(self):
+        for windows, microsoft in ((True, True), (False, False)):
+            with self.subTest(windows=windows, microsoft=microsoft):
+                self.setUp(windows=windows)
+                self.set_up(microsoft)
+                self.assertEqual(self.check()[1], [])
+
     def test_the_report_of_a_machine_without_a_part_of_it(self):
         self.setUp(fwupd=True)
         self.machine.host('etc/fwupd/fwupd.conf').write_text('')
@@ -1124,6 +1131,17 @@ class FwupdTests(SecureBootCase):
                 self.assertTrue(self.quietly('prepare')[0])
                 self.assertEqual([c[:2] for c in self.machine.writes()], [('sbctl', 'sign')])
                 self.assertTrue(self.machine.signed(signed))
+
+    def test_fwupds_files_are_copied_before_they_change(self):
+        self.setUp(fwupd=True)
+        signed, config = 'usr/lib/fwupd/efi/fwupdx64.efi.signed', 'etc/fwupd/fwupd.conf'
+        self.machine.host(signed).write_bytes(b'MZ fwupd, signed by someone else')
+        before = self.machine.files()
+        self.quietly('prepare')
+        (copies,) = self.state.glob('before-*')
+        for name in (signed, config):
+            self.assertNotEqual(self.machine.host(name).read_bytes(), before[name][0], name)
+            self.assertEqual((copies / name).read_bytes(), before[name][0], name)
 
     def test_a_missing_fwupd_configuration_is_made_as_its_package_would(self):
         self.setUp(fwupd=True)

@@ -858,6 +858,61 @@ class HibernationTests(unittest.TestCase):
         self.assertEqual(self.converge(None), (False, []))
         self.assertEqual(self.machine.calls, [])
 
+    def test_a_check_changes_nothing_whatever_is_missing_or_too_much(self):
+        def held():
+            paths = [p for folder in (self.root, self.state) for p in folder.rglob('*')]
+            return {p: (p.stat().st_mtime_ns, p.stat().st_mode, p.stat().st_size) for p in paths}
+
+        conf = self.machine.host('/boot/limine.conf')
+        for name, change in {
+            'nothing': lambda: None,
+            'the drop-in': self.machine.host(f'/{DROPIN}').unlink,
+            'the entries': lambda: conf.write_text(conf.read_text().replace(f' resume_offset={OFFSET}', '')),
+            'the fstab block': lambda: self.machine.host('/etc/fstab').write_text(FSTAB),
+            'the record': (self.state / 'hibernation.json').unlink,
+        }.items():
+            self.converge(1)
+            change()
+            for size in (1, None):
+                with self.subTest(name, size=size):
+                    self.machine.calls.clear()
+                    before = held()
+                    changed, notes = self.converge(size, apply=False)
+                    self.assertEqual(changed, size is None or name != 'nothing')
+                    self.assertEqual(changed, any(note.startswith('would ') for note in notes), notes)
+                    self.assertEqual((held(), self.machine.writes()), (before, []))
+
+    def test_what_is_left_is_removed_without_a_record(self):
+        for name, change in {
+            'both': lambda: None,
+            'the drop-in alone': lambda: self.machine.host('/etc/fstab').write_text(FSTAB),
+            'the fstab block alone': self.machine.host(f'/{DROPIN}').unlink,
+        }.items():
+            with self.subTest(name):
+                self.converge(1)
+                (self.state / 'hibernation.json').unlink()
+                change()
+                self.assertTrue(self.converge(None)[0])
+                self.assertIsNone(self.read(DROPIN))
+                self.assertEqual(self.read('etc/fstab'), FSTAB)
+                self.assertFalse((self.state / 'hibernation.json').exists())
+
+    def test_systemd_reads_fstab_again_when_the_swap_is_added(self):
+        self.converge(1)
+        self.assertIn(('systemctl', 'daemon-reload'), self.machine.calls)
+
+    def test_a_swap_file_that_btrfs_makes_wrong_is_an_error_and_stays_unfinished(self):
+        def run(*command):
+            result = self.machine(*command)
+            if 'mkswapfile' in command:
+                os.truncate(self.machine.host('/swap/swapfile'), GIB // 2)
+            return result
+
+        with self.assertRaisesRegex(RuntimeError, 'mkswapfile made no usable 1 GiB /swap/swapfile'):
+            SCRIPT['converge'](1, self.state, True, run=run, root=self.root, free=lambda path: 9 * GIB)
+        self.assertTrue(self.record()['creating'])
+        self.assertNotIn('/swap/swapfile', self.machine.swaps)
+
     def test_without_the_setting_or_anything_owned_nothing_is_done(self):
         self.assertEqual(self.converge(None, apply=False), (False, []))
         self.assertEqual(self.converge(None), (False, []))
