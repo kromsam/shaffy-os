@@ -77,6 +77,29 @@
     path: /var/lib/shaffy/tailnet/dns-reload-pending
   register: __tailnet_dns_pending
 
+# Tailscale's own SSH server closes its terminals when tailscaled stops. That ends this apply, and nothing
+# would start the daemon again. The apply then descends from it, though systemd gives it a scope apart.
+- name: Read which programs this apply descends from
+  ansible.builtin.shell:
+    cmd: |
+      pid=$$
+      while [ "$pid" -gt 1 ]; do
+        set -- $(ps -o ppid=,comm= -p "$pid")
+        echo "$2"
+        pid=$1
+      done
+  register: __tailnet_ancestors
+  changed_when: false
+  check_mode: false
+
+- name: Require a session that outlives the daemon before stopping it
+  ansible.builtin.assert:
+    that: "'tailscaled' not in __tailnet_ancestors['stdout_lines']"
+    fail_msg: This apply runs in a Tailscale SSH session, which ends when tailscaled stops, and changing the
+      resolver needs that. Run ./bin/shaffy apply --resume at the machine itself, over ordinary SSH or in tmux.
+    quiet: true
+  when: __tailnet_dns_reload | bool
+
 # Written before the link: a resumed apply must reload even if the link is already correct.
 - name: Record a required DNS reload before changing the resolver
   ansible.builtin.copy:
@@ -88,31 +111,32 @@
   when: __tailnet_dns_reload | bool
 
 # Started over a plain resolver file, tailscaled writes that file itself and puts it back over the
-# link within a second, so it must not run until the link and the reload are done.
-- name: Stop the Tailscale daemon while the resolver changes
-  ansible.builtin.systemd_service:
-    name: tailscaled.service
-    state: stopped
+# link within a second, so it must not run until the link and the reload are done. It starts again
+# after a failure too: this machine may be reached through the Tailnet alone.
+- name: Change the resolver while the Tailscale daemon does not run
   when: __tailnet_dns_reload | bool
+  block:
+    - name: Stop the Tailscale daemon while the resolver changes
+      ansible.builtin.systemd_service:
+        name: tailscaled.service
+        state: stopped
 
-- name: Connect NetworkManager and systemd-resolved through the standard stub link
-  ansible.builtin.file:
-    src: "{{ __tailnet_stub }}"
-    dest: /etc/resolv.conf
-    state: link
-    force: true
+    - name: Connect NetworkManager and systemd-resolved through the standard stub link
+      ansible.builtin.file:
+        src: "{{ __tailnet_stub }}"
+        dest: /etc/resolv.conf
+        state: link
+        force: true
 
-- name: Reload DNS integration without disconnecting Wi-Fi
-  ansible.builtin.command:
-    argv: ["nmcli", "general", "reload", "dns-full"]
-  when: __tailnet_dns_reload | bool
-  changed_when: true
-
-- name: Start the Tailscale daemon, which detects the resolver again
-  ansible.builtin.systemd_service:
-    name: tailscaled.service
-    state: started
-  when: __tailnet_dns_reload | bool
+    - name: Reload DNS integration without disconnecting Wi-Fi
+      ansible.builtin.command:
+        argv: ["nmcli", "general", "reload", "dns-full"]
+      changed_when: true
+  always:
+    - name: Start the Tailscale daemon, which detects the resolver again
+      ansible.builtin.systemd_service:
+        name: tailscaled.service
+        state: started
 
 - name: Clear the completed DNS reload
   ansible.builtin.file:
