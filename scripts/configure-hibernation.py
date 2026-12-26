@@ -242,7 +242,10 @@ def loader_problems(path, run, conf, enrolled):
                 'start without checking the boot files'
             )
         if signing:
-            found = sbctl_json(run, 'verify', '--json', loader) or []
+            try:
+                found = sbctl_json(run, 'verify', '--json', loader) or []
+            except RuntimeError, subprocess.CalledProcessError:
+                found = []  # sbctl fails, or crashes, on a signed file that is torn
             if not any(item.get('file_name') == loader and item.get('is_signed') == 1 for item in found):
                 problems.append(f"{loader} is not signed with sbctl's keys, so Secure Boot would refuse it")
     return problems
@@ -470,8 +473,10 @@ class Hibernation:
             'the new size and apply again'
         )
 
-    def room(self, size):
-        free = self.free(self.path('/'))
+    def room(self, size, unfinished):
+        """Refuse a swap file that does not fit. What this script's own unfinished one takes comes free, but
+        Btrfs counts it only some time after the removal, so this runs before that."""
+        free = self.free(self.path('/')) + (unfinished['size'] if unfinished else 0)
         if free < size * GIB + MARGIN:
             raise RuntimeError(f'/ has {free / GIB:.1f} GiB free; a {size} GiB swap file needs {size + MARGIN // GIB}')
 
@@ -629,7 +634,7 @@ class Hibernation:
             listed = self.run('btrfs', 'subvolume', 'list', '/')
             exists = bool(re.search(rf'(?m)^ID \d+ gen \d+ top level 5 path {SUBVOLUME}$', listed))
         if (mounted or not exists) and not self.usable(file, size):
-            self.room(size)
+            self.room(size, file)
 
         adopting = exists and not mounted and not self.record
         if adopting and self.act(f'mount the existing subvolume {SUBVOLUME} at {MOUNT} and adopt its swap file'):
@@ -654,12 +659,12 @@ class Hibernation:
             if file['mode'] != 0o600 and self.act(f'make {FILE} readable by root only'):
                 os.chmod(self.path(FILE), 0o600)
         elif mounted:
+            self.room(size, file)
             if file:  # this script's own unfinished file, which usable() let through
                 if FILE in self.active():
                     raise RuntimeError(f'{FILE} is unfinished but switched on; switch it off and apply again')
                 if self.act(f'remove the unfinished {FILE}'):
                     self.path(FILE).unlink()
-            self.room(size)
             if self.act(f'create the {size} GiB swap file {FILE}'):
                 file = self.create_file(size)
         elif not exists:

@@ -3,6 +3,7 @@ and CachyOS's entry tool, whose commands act on the files there."""
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -141,6 +142,8 @@ class FakeMachine:
                 raise subprocess.CalledProcessError(1, command, '', 'no EFI variables')
             return self.noise + json.dumps({'installed': self.keys})
         assert command[:3] == ('sbctl', 'verify', '--json'), command
+        if 'tear' in self.hooks_fail:  # as sbctl 0.18 does with a signed file that is cut short
+            raise subprocess.CalledProcessError(2, command, '', 'panic: bytes.Buffer: truncation out of range')
         return self.noise + json.dumps([{'file_name': command[3], 'is_signed': 1}] if self.signed else None)
 
     def mount_swap(self):
@@ -484,6 +487,7 @@ class HibernationTests(unittest.TestCase):
             for failing, problem in (
                 ('enrol', '/boot/EFI/limine/limine_x64.efi does not hold the checksum of /boot/limine.conf'),
                 ('sign', "/boot/EFI/limine/limine_x64.efi is not signed with sbctl's keys"),
+                ('tear', "/boot/EFI/limine/limine_x64.efi is not signed with sbctl's keys"),
             ):
                 with self.subTest(failing=failing, last=last):
                     self.machine.hooks_fail, self.machine.hooks_last = {failing}, last
@@ -511,6 +515,26 @@ class HibernationTests(unittest.TestCase):
         changed, _notes = self.converge(1)
         self.assertTrue(changed)
         self.assertEqual(self.machine.host('/swap/swapfile').stat().st_size, GIB)
+        self.assertFalse(self.record()['creating'])
+        self.assertIn('/swap/swapfile', self.machine.swaps)
+
+    def test_an_unfinished_swap_file_makes_room_for_the_whole_one(self):
+        self.machine.partial = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.converge(2)
+        file = self.machine.host('/swap/swapfile')
+        os.truncate(file, 2 * GIB)  # mkswapfile had taken its space, and only the signature was missing
+        self.machine.partial = False
+
+        def with_free(gib):  # also after the removal: Btrfs counts what it frees at its next commit
+            return SCRIPT['converge'](
+                2, self.state, True, run=self.machine, root=self.root, free=lambda path: gib * GIB
+            )
+
+        with self.assertRaisesRegex(RuntimeError, '/ has 5.0 GiB free; a 2 GiB swap file needs 6'):
+            with_free(3)
+        self.assertTrue(file.exists())
+        self.assertTrue(with_free(4)[0])
         self.assertFalse(self.record()['creating'])
         self.assertIn('/swap/swapfile', self.machine.swaps)
 

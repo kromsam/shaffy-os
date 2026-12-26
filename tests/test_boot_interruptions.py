@@ -452,12 +452,20 @@ class SplashTests(InterruptionCase):
         (folder / 'retired.png').write_text('retired')
         self.machine.rebuild()
 
+    def another_theme(self):
+        """A theme that the supplement named, and that Shaffy OS did not bring."""
+        (self.root / 'etc/plymouth/plymouthd.conf').write_text('[Daemon]\nTheme=custom\n')
+        self.converge('custom')
+        self.machine.rebuild()
+
+    SITUATIONS = (('a first theme', None), ('a new version of it', old_theme), ('in place of another', another_theme))
+
     def situations(self):
-        for name, arrange in (('a first theme', None), ('a new version of it', self.old_theme)):
+        for name, arrange in self.SITUATIONS:
             with self.subTest(name):
                 SplashTests.setUp(self)
                 if arrange:
-                    arrange()
+                    arrange(self)
                 interruptions = self.interruptions()
                 self.converge('shaffy-os')
                 expected = self.outcome()
