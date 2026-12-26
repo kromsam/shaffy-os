@@ -620,6 +620,21 @@ class RealRepositoryTests(unittest.TestCase):
         pack.write_bytes(pack.read_bytes()[:-1] + b'x')
         self.assertNotEqual(self.restic_home('check').returncode, 0)
 
+    def test_only_inspect_opens_a_repository_the_settings_do_not_name(self):
+        for repository_id, refusal in ((None, 'name no repository ID yet'), ('f' * 64, 'identity differs')):
+            (self.config / 'backup.json').write_text(json.dumps({**self.settings, 'repository_id': repository_id}))
+            inspected = self.restic_home('inspect')
+            self.assertFalse(json.loads(inspected.stdout)['matches_settings'], inspected.stderr)
+            for mode in ('snapshots', 'dry-run', 'retention-plan', 'maintenance', 'verify', 'check'):
+                with self.subTest(mode, repository_id=repository_id):
+                    self.assertIn(refusal, self.restic_home(mode).stderr)
+
+    def test_a_receipt_of_another_repository_is_not_verified_against_this_one(self):
+        (self.config / 'backup.json').write_text(json.dumps(self.pinned().settings))
+        receipt = {'repository_id': 'f' * 64, 'snapshot_id': 'e' * 64, 'samples': []}
+        self.backup.receipt.write_text(json.dumps(receipt))
+        self.assertIn('Verification receipt is for a different repository', self.restic_home('verify').stderr)
+
     def test_a_second_operation_waits_as_long_as_its_unit_allows(self):
         (self.config / 'backup.json').write_text(json.dumps(self.pinned().settings))
         with (self.backup.cache / 'operation.lock').open('a') as lock:
