@@ -12,9 +12,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import vendor_profile
 from shaffy import profiles
 from shaffy.loader import SettingsError, parse, validate
-from support import vendor_profile
 
 SCHEMA = json.loads((ROOT / 'schema/supplement.schema.json').read_text())
 HWDB_MAPS = sorted(Path('/usr/lib/udev/hwdb.d').glob('*keyboard*.hwdb'))

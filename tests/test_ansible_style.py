@@ -5,6 +5,7 @@ up with brackets, internal variables named `__<role>_`, a bare variable in a con
 from pathlib import Path
 import re
 import subprocess
+import sys
 import unittest
 
 import yaml
@@ -15,7 +16,9 @@ try:
 except ImportError:  # Jinja is no prerequisite of Shaffy OS; CI installs python-jinja
     jinja2 = None
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 CONDITIONS = {'when', 'changed_when', 'failed_when', 'until', 'that'}
 # The play's shared settings, which the operation and settings roles define for every role
 # (.ansible-lint-ignore).

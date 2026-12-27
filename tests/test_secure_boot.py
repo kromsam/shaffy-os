@@ -14,11 +14,14 @@ import runpy
 import shutil
 import ssl
 import stat
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 SCRIPT = runpy.run_path(str(ROOT / 'scripts/configure-secure-boot.py'))
 HIBERNATION = runpy.run_path(str(ROOT / 'scripts/configure-hibernation.py'))
 SecureBoot = SCRIPT['SecureBoot']

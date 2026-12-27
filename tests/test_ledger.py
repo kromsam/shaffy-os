@@ -10,9 +10,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import disk_order
 from shaffy import ledger
 from shaffy.records import RecordError
-from support import disk_order
 
 LINK = {'kind': 'wants-link', 'unit': 'a.service', 'link': '~/.config/systemd/user/default.target.wants/a.service'}
 ENTRY = {'kind': 'autostart', 'path': '~/.config/autostart/A.desktop'}

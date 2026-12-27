@@ -25,8 +25,8 @@ from types import SimpleNamespace
 from typing import NamedTuple
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
 from shaffy import apply, cli, integrations, ledger, root_op, sharing, system  # noqa: F401 — loaded once, for every child
 
 CHANGES = ('os.rename', 'os.remove', 'os.mkdir', 'os.rmdir', 'os.symlink')

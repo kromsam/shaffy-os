@@ -3,10 +3,13 @@
 import json
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 SCRIPT = runpy.run_path(str(ROOT / 'scripts/configure-charge-limit.py'))
 BAT = '/org/freedesktop/UPower/devices/battery_BAT1'
 

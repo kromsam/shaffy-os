@@ -20,8 +20,8 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shaffy import loader, pins, profiles, sharing, vendor
 from support import vendor_profile
+from shaffy import loader, pins, profiles, sharing, vendor
 
 LIMITS = (200, 8 * 2**20)
 GIT_ENV = {

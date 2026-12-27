@@ -7,6 +7,7 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -14,7 +15,9 @@ import uuid
 
 import yaml
 
-REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT as REPO
+
 HOME = REPO / 'home'
 merge = runpy.run_path(str(REPO / 'scripts/merge-ai-config.py'))
 

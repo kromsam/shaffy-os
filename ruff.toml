@@ -51,6 +51,8 @@ extend-ignore-names = [
 [lint.isort]
 # `import x` and `from x import y` sorted together by module, as the code already does.
 force-sort-within-sections = true
+# It keeps the tests out of the real state folder and puts lib/ on the path, so it goes before shaffy.
+force-to-top = ["support"]
 
 [lint.per-file-ignores]
 # Tests and scripts put lib/ or tests/ on sys.path before importing from them.

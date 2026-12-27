@@ -8,8 +8,8 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
 from shaffy.ledger import adoptable
 
 SCRIPT = ROOT / 'scripts/move-zotero-profile.py'

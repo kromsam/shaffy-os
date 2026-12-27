@@ -20,6 +20,12 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
+# Every test module imports this one, so that no test, not even one of changed code, writes to the state of
+# the person who runs it. mise keeps the real folder, which holds the configurations that person trusts.
+STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+os.environ.setdefault('MISE_STATE_DIR', str(STATE / 'mise'))
+_state = tempfile.TemporaryDirectory(prefix='shaffy-tests-state-')
+os.environ['XDG_STATE_HOME'] = _state.name
 SKIP_HOST = os.environ.get('SHAFFY_SKIP_HOST_TESTS') == '1'
 
 

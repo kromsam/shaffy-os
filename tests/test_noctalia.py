@@ -5,8 +5,8 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import support  # noqa: F401
 from shaffy.noctalia import overlaps
 
 

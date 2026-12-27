@@ -7,11 +7,14 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
 
-REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT as REPO
+
 HOME = REPO / 'home'
 DESKTOP = 'dot_config/private_Claude/modify_private_claude_desktop_config.json'
 DESKTOP_TARGET = '.config/Claude/claude_desktop_config.json'

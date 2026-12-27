@@ -13,11 +13,11 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import vendor_profile
 from shaffy import capture as capture_module
 from shaffy.capture import CaptureError, capture, settings_digest, verify
 from shaffy.loader import load
 from shaffy.selection import SelectionError, resolve
-from support import vendor_profile
 
 
 class _Case(unittest.TestCase):
@@ -337,7 +337,8 @@ class MarkerTests(_Case):
         home = self.tmp / 'home'
         state = home / '.local/state/shaffy'
         manifest = capture(ROOT, self.selection, state, 'op-5', load)
-        with self.marker('apply', 'op-5', manifest['directory'], 'apply'):
+        own = mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(state.parent)})
+        with own, self.marker('apply', 'op-5', manifest['directory'], 'apply'):
             with self.assertRaisesRegex(SelectionError, 'not the unfinished operation'):
                 resolve(home=home)
             (state / 'binding.json').write_text(

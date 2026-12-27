@@ -15,10 +15,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import host_test, serial, vendor_profile
 from shaffy.fastload import load_data
 from shaffy.loader import SettingsError, check_reference, load
 from shaffy.selection import SelectionError
-from support import host_test, serial, vendor_profile
 
 FIXTURES = ROOT / 'tests/fixtures/supplements'
 
@@ -474,7 +474,8 @@ class SelectionTests(LoaderCase):
         (state / 'binding.json').write_text(
             json.dumps({'binding': {'mode': 'supplement', 'path': str(self.tmp / 'moved'), 'supplement_id': 't'}})
         )
-        with self.assertRaisesRegex(SelectionError, 'the bound supplement .* does not exist'):
+        own = mock.patch.dict(os.environ, {'XDG_STATE_HOME': str(state.parent)})
+        with own, self.assertRaisesRegex(SelectionError, 'the bound supplement .* does not exist'):
             self.load()
 
 

@@ -1,9 +1,12 @@
 """The portal preferences repeat Niri's own and change only the file chooser."""
 
 from pathlib import Path
+import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 OURS = ROOT / 'home/dot_config/xdg-desktop-portal/niri-portals.conf'
 NIRI = Path('/usr/share/xdg-desktop-portal/niri-portals.conf')
 

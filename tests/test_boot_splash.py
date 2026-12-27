@@ -25,9 +25,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(ROOT / 'tests'))
+from support import host_test
 from shaffy import bootstrap
 from shaffy.loader import SettingsError, load
-from support import host_test
 
 SCRIPT = runpy.run_path(str(ROOT / 'scripts/configure-boot-splash.py'))
 WORDMARK = runpy.run_path(str(ROOT / 'scripts/build-splash-wordmark.py'))

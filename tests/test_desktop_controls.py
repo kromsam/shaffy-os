@@ -11,13 +11,15 @@ import tomllib
 import unittest
 from unittest.mock import MagicMock, patch
 
-SOURCE = Path(__file__).resolve().parents[1] / 'home/private_dot_local/bin/executable_shaffy-desktop'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+from shaffy import noctalia
+
+SOURCE = ROOT / 'home/private_dot_local/bin/executable_shaffy-desktop'
 loader = importlib.machinery.SourceFileLoader('desktop_controls', str(SOURCE))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 desktop = importlib.util.module_from_spec(spec)
 loader.exec_module(desktop)
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
-from shaffy import noctalia
 
 
 class DesktopControlsTests(unittest.TestCase):

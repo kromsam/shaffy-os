@@ -13,11 +13,14 @@ import runpy
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 SCRIPT = runpy.run_path(str(ROOT / 'scripts/configure-hibernation.py'))
 GIB = 1024**3
 UUID = '01234567-89ab-cdef-0123-456789abcdef'

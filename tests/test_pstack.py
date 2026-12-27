@@ -4,12 +4,15 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 MERGE = runpy.run_path(str(ROOT / 'scripts/merge-ai-config.py'))
 INSTALL = runpy.run_path(str(ROOT / 'scripts/install-pstack.py'))
 PLUGIN = MERGE['PSTACK_PLUGIN']
