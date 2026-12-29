@@ -108,6 +108,13 @@ into a throwaway home, lets every plugin move with `SHAFFY_LAZY_REFRESH` set
 installed, and keeps the lock that results. It names plugins that were added
 or removed.
 
+Renovate (`.github/renovate.json5`) opens one pull request a week against `dev`
+with the pins that a version number or a digest alone moves: the CI container,
+the checkout action, OpenTofu and its GitHub provider. A person merges it.
+Renovate never raises the Ansible collections, because a system apply runs them
+as root: `refresh-pins.py` does, and you review the diff. Renovate reads its
+configuration from `main`, so a change to it works from the next release.
+
 yabridge is reported only. `scripts/build-audio-bridge.sh` builds the official
 `new-wine10-embedding` branch at the revision it names, because the stable
 release's GUI embedding does not work with newer Wine. To take a newer
