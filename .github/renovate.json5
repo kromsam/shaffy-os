@@ -1,0 +1,51 @@
+// Renovate raises the pins that a version number or a digest alone moves: the checkout action,
+// the CI container, OpenTofu and its GitHub provider. scripts/refresh-pins.py raises the others
+// (MAINTAINING.md, Pins and transitions). Renovate reads this file from the default branch, main.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"],
+  // Changes land on dev; main holds the releases.
+  baseBranchPatterns: ["dev"],
+  // Only these managers. ansible-galaxy is left out on purpose: a person raises the collections in
+  // requirements.yml, which run as root in a system apply.
+  enabledManagers: ["github-actions", "terraform", "mise", "custom.regex"],
+  // Replaces the preset's list, which leaves out all of tests/ and so tests/tool-versions.json.
+  ignorePaths: ["tests/fixtures/**", "profile.example/**", "supplement.example/**"],
+  timezone: "Europe/Amsterdam",
+  // One pull request a week, which a person merges; an open one changes only on Mondays. The window is
+  // the whole day, because Renovate can take up to eleven hours to come back to a repository.
+  schedule: ["* * * * 1"],
+  updateNotScheduled: false,
+  automerge: false,
+  // As mise and refresh-pins do: a release counts once it is three days old, where its source records a date.
+  minimumReleaseAge: "3 days",
+  minimumReleaseAgeBehaviour: "timestamp-optional",
+  packageRules: [
+    {
+      matchPackageNames: ["*"],
+      groupName: "weekly updates",
+    },
+    {
+      // tofu init reads the providers from OpenTofu's registry.
+      matchDatasources: ["terraform-provider"],
+      registryUrls: ["https://registry.opentofu.org"],
+    },
+    {
+      // versions.tf names OpenTofu's version, not Terraform's; mise.dev.toml pins the same one.
+      matchManagers: ["terraform"],
+      matchDepTypes: ["required_version"],
+      overrideDepName: "opentofu",
+      overridePackageName: "opentofu/opentofu",
+    },
+  ],
+  customManagers: [
+    {
+      // The tests run the container that the workflows name, so both move together.
+      customType: "regex",
+      managerFilePatterns: ["tests/tool-versions.json"],
+      matchStrings: ['"ci_container": "(?<depName>[^@"]+)@(?<currentDigest>sha256:[0-9a-f]{64})"'],
+      currentValueTemplate: "latest",
+      datasourceTemplate: "docker",
+    },
+  ],
+}
