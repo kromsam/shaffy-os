@@ -703,6 +703,45 @@ class HibernationTests(unittest.TestCase):
         self.assertIn(('sbctl', 'verify', '--json', '/boot/EFI/limine/limine_x64.efi'), self.machine.calls)
         self.assertTrue((self.root / 'run/lock/boot-partition.lock').is_file())
 
+    def test_an_sbctl_that_cannot_answer_leaves_no_unsigned_loader(self):
+        for enrolled, keys in ((True, True), (True, False), (False, True)):
+            with self.subTest(enrolled=enrolled, keys=keys):
+                self.setUp()
+                if enrolled:
+                    self.machine.host('/etc/default/limine').write_text(
+                        self.read('etc/default/limine') + 'ENABLE_ENROLL_LIMINE_CONFIG=yes\n'
+                    )
+                self.machine.host('/usr/bin/sbctl').write_text('')
+                loader = self.root / 'boot/EFI/limine/limine_x64.efi'
+                loader.parent.mkdir(parents=True, exist_ok=True)
+                loader.write_bytes(b'limine')
+                if keys:
+                    (self.root / 'var/lib/sbctl/keys').mkdir(parents=True)
+                self.machine.status_fails, self.machine.hooks_fail, self.machine.hooks_last = True, {'sign'}, False
+                with self.assertRaisesRegex(RuntimeError, "not signed with sbctl's keys.*Do not restart"):
+                    self.converge(1)
+                self.assertTrue(self.record()['regenerate'])
+                self.machine.status_fails, self.machine.hooks_fail = False, set()
+                self.assertTrue(self.converge(1)[0])  # the next apply rebuilds, and the hooks sign
+                self.assertTrue(self.machine.signed)
+
+    def test_a_machine_without_sbctl_or_without_its_keys_needs_no_signature(self):
+        for sbctl in (True, False):
+            for enrolled in (True, False):
+                with self.subTest(sbctl=sbctl, enrolled=enrolled):
+                    self.setUp()
+                    if enrolled:
+                        self.machine.host('/etc/default/limine').write_text(
+                            self.read('etc/default/limine') + 'ENABLE_ENROLL_LIMINE_CONFIG=yes\n'
+                        )
+                    self.machine.host('/usr/bin/sbctl').write_text('')
+                    self.machine.keys = False
+                    if not sbctl:
+                        (self.root / 'usr/bin/sbctl').unlink()
+                    self.assertTrue(self.converge(1)[0])
+                    self.assertFalse(self.record()['regenerate'])
+                    self.assertNotIn(('sbctl', 'verify'), [call[:2] for call in self.machine.calls])
+
     def test_without_sbctl_keys_the_loader_needs_no_signature(self):
         self.machine.host('/usr/bin/sbctl').write_text('')
         self.machine.keys = False

@@ -207,6 +207,23 @@ class ProgramTests(unittest.TestCase):
                 (problem,) = validate_home.validate_desktop(self.folder)
                 self.assertRegex(problem, f'^niri: .*{said}')
 
+    def test_only_a_setting_that_a_plugin_s_widget_dropped_stops_no_apply(self):
+        folder = self.folder / '.config/noctalia'
+        folder.mkdir(parents=True)
+        (folder / '95-apps.toml').write_text('[widget.timer]\ntype = "noctalia/timer:bar"\nold = 1\n')
+        (folder / '97-own.toml').write_text('[widget.clock]\ntype = "clock"\nold = 1\n')
+        for warning, stops in {
+            'widget.timer.old: unknown setting': False,
+            'widget.clock.old: unknown setting': True,
+            'bar.main.old: unknown setting': True,
+            'plugin_settings.noctalia/timer.old: unknown setting': True,
+            'widget.timer.mode: "old" is not one of the allowed values': True,
+        }.items():
+            said = f'WARN  {folder}/95-apps.toml:3:7: {warning}\n\n✓ Config is valid (1 warning(s))\n'
+            done = subprocess.CompletedProcess([], 0, said, '')
+            with self.subTest(warning), mock.patch.object(validate_home.subprocess, 'run', return_value=done):
+                self.assertEqual(bool(validate_home.validate_desktop(self.folder)), stops)
+
     def test_ctrl_c_during_the_system_play_waits_for_ansible_to_end(self):
         """The terminal sends Ctrl-C to both; Ansible needs a moment to stop its tasks and report."""
         play = self.folder / 'play'
