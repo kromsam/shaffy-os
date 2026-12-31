@@ -38,6 +38,7 @@ NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 # its tools hold while they change that partition.
 LOADER = 'EFI/limine/limine_x64.efi'
 LOCK = '/run/lock/boot-partition.lock'
+SBCTL_KEYS = '/var/lib/sbctl/keys'
 # What a loader problem after a rebuild asks of the person; the next apply rebuilds and checks again.
 UNBOOTABLE = (
     "Do not restart until it is solved; if you must, turn Secure Boot off in the firmware's setup first, and the "
@@ -187,7 +188,8 @@ def loader_problems(path, run, conf, enrolled):
     try:
         status = path('/usr/bin/sbctl').is_file() and sbctl_json(run, 'status', '--json')
     except RuntimeError, subprocess.CalledProcessError:
-        status = None  # as the boot hooks take it: they sign only when sbctl answers that it has keys
+        # No answer is not "no keys": the boot hooks then sign nothing, so the loader itself has to show it.
+        status = {'installed': enrolled or path(SBCTL_KEYS).is_dir()}
     signing = bool((status or {}).get('installed'))
     if not (enrolled or signing):
         return []

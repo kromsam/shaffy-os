@@ -500,6 +500,21 @@ class HomeApplyTests(unittest.TestCase):
         self.assertIn(abandoned, self.runs())
         self.assertNotIn('20000101T000000Z-old', self.runs())
 
+    def test_old_system_runs_are_pruned_without_taking_the_place_of_the_home_s_copies(self):
+        self.attach()
+        with open(self.state / 'journal.jsonl', 'a') as journal:
+            for number in range(12):
+                for name, event in (
+                    (f'20000101T0000{number:02d}Z-home', 'phase-done'),
+                    (f'20010101T0000{number:02d}Z-system', 'complete'),
+                ):
+                    (self.state / f'runs/{name}/capture').mkdir(parents=True)
+                    journal.write(json.dumps({'at': 'x', 'op': name, 'event': event}) + '\n')
+        self.assertEqual(self.shaffy('apply', '--home').returncode, 0)
+        kept = [name.rpartition('-')[2] for name in self.runs()]
+        self.assertEqual((kept.count('home'), kept.count('system')), (9, 9))  # beside the home apply's own
+        self.assertNotIn('20010101T000000Z-system', self.runs())
+
     def test_a_moved_supplement_names_rebind(self):
         self.attach()
         self.supplement.rename(self.supplement.with_name('moved'))

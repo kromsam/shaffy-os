@@ -160,7 +160,7 @@ The bar is a flat, opaque, square 26 px bar at the top:
 | Position | Widgets |
 | --- | --- |
 | Left | Launcher (click: application search; right-click: terminal), workspaces with minimal numeric labels |
-| Centre | Screen recorder (hidden while idle), timer (an hourglass while idle), clock (weekday and time), keyboard layout |
+| Centre | Screen recorder (hidden while idle), timer (a small clock while idle), clock (weekday and time), keyboard layout |
 | Right | Privacy (only while capturing), notifications (only with unread items), tray drawer, Bluetooth (only with a connected device), network, volume, battery, control centre |
 
 - The clock's tooltip shows the full date and ISO week. Left-click opens the

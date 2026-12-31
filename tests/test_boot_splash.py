@@ -380,6 +380,39 @@ class ConvergeTests(unittest.TestCase):
         self.assertEqual(self.converge('shaffy-os'), (True, []))
         self.assertNotIn(('sbctl', 'verify'), [c[:2] for c in self.machine.calls])
 
+    def test_an_sbctl_that_cannot_answer_leaves_no_unsigned_loader(self):
+        for enrolled, keys in ((True, True), (True, False), (False, True)):
+            with self.subTest(enrolled=enrolled, keys=keys):
+                self.setUp()
+                enrol = 'ENABLE_ENROLL_LIMINE_CONFIG=yes\n' if enrolled else ''
+                self.boot_chain(default=f'ESP_PATH="/boot"\n{enrol}')
+                loader = self.root / 'boot/EFI/limine/limine_x64.efi'
+                loader.parent.mkdir(parents=True, exist_ok=True)
+                loader.write_bytes(b'limine')
+                if keys:
+                    (self.root / 'var/lib/sbctl/keys').mkdir(parents=True)
+                self.machine.status_fails, self.machine.hooks_fail, self.machine.hooks_last = True, {'sign'}, False
+                with self.assertRaisesRegex(RuntimeError, "not signed with sbctl's keys.*Do not restart"):
+                    self.converge('shaffy-os')
+                self.assertTrue(self.record()['rebuild'])
+                self.machine.status_fails, self.machine.hooks_fail = False, set()
+                self.assertTrue(self.converge('shaffy-os')[0])  # the next apply rebuilds, and the hooks sign
+                self.assertTrue(self.machine.signed)
+
+    def test_a_machine_without_sbctl_or_without_its_keys_needs_no_signature(self):
+        for sbctl in (True, False):
+            for enrolled in (True, False):
+                with self.subTest(sbctl=sbctl, enrolled=enrolled):
+                    self.setUp()
+                    enrol = 'ENABLE_ENROLL_LIMINE_CONFIG=yes\n' if enrolled else ''
+                    self.boot_chain(default=f'ESP_PATH="/boot"\n{enrol}')
+                    self.machine.keys = False
+                    if not sbctl:
+                        (self.root / 'usr/bin/sbctl').unlink()
+                    self.assertTrue(self.converge('shaffy-os')[0])
+                    self.assertFalse(self.record()['rebuild'])
+                    self.assertNotIn(('sbctl', 'verify'), [call[:2] for call in self.machine.calls])
+
     def test_both_scripts_that_rebuild_check_the_loader_alike(self):
         hibernation = runpy.run_path(str(ROOT / 'scripts/configure-hibernation.py'))
         for name in ('limine_settings', 'missing_boot_hooks', 'limine_mkinitcpio', 'loader_problems', 'sbctl_json'):
