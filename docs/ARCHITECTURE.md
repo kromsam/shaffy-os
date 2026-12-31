@@ -923,9 +923,10 @@ must change nothing for either ([two rounds](#two-rounds-in-the-render)). Then
 `chezmoi verify` must pass for each, every asset's target must exist, no link
 may lead into the captured source, and the rendered home must pass
 `niri validate`, `noctalia config validate` (where only warnings about plugins,
-which Noctalia fetches at runtime, are allowed), `fish --no-execute` for every
-Fish file, the tmux configuration check, a parse of every Alacritty TOML file,
-and a parse of every other TOML, JSON and YAML file except the dotfiles'.
+which Noctalia fetches at runtime, and about a setting that a plugin's widget no
+longer knows are allowed), `fish --no-execute` for every Fish file, the tmux
+configuration check, a parse of every Alacritty TOML file, and a parse of every
+other TOML, JSON and YAML file except the dotfiles'.
 
 A passing check proves that the settings produce a valid, convergent home for a
 synthetic user. Beyond the conflict checks above, it does not compare the real

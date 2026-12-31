@@ -559,10 +559,34 @@ class PrepareTests(SecureBootCase):
             contextlib.redirect_stdout(io.StringIO()),
             self.assertRaisesRegex(RuntimeError, 'as they were before this run: killed'),
         ):
-            tool.replace_config(config, config + '# a new line\n')
+            tool.replace_config(config + '# a new line\n')
         self.assertEqual(set(moments), {True})
         self.assertEqual(self.read('boot/limine.conf'), config)
         self.assertEqual(self.check()[1], [])
+
+    def test_a_failed_enrolment_puts_back_a_limine_conf_with_other_line_endings_byte_for_byte(self):
+        self.set_up()
+        config, loader = self.machine.host('boot/limine.conf'), self.machine.host('boot/EFI/limine/limine_x64.efi')
+        config.write_bytes(config.read_bytes().replace(b'\n', b'\r\n'))
+        self.machine('limine-reset-enroll')
+        self.machine('limine-enroll-config')
+        self.machine.host('boot/limine-splash.png').write_text('another png')
+        before = config.read_bytes(), loader.read_bytes()
+        self.assertIn(b2(before[0]).encode(), before[1])
+        machine = type(self.machine).__call__
+
+        def failing(*arguments):
+            if arguments == ('limine-enroll-config',):
+                raise RuntimeError('no space')
+            return machine(self.machine, *arguments)
+
+        tool = SecureBoot(self.root, failing, self.state)
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(RuntimeError, 'as they were before this run: no space'),
+        ):
+            tool.prepare()
+        self.assertEqual((config.read_bytes(), loader.read_bytes()), before)
 
     def test_a_failed_command_stops_prepare_even_where_the_boot_files_look_right(self):
         for command, message in {
