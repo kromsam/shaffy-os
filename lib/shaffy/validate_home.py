@@ -33,6 +33,18 @@ def _tail(text, lines=8):
     return '\n'.join(text.splitlines()[-lines:])
 
 
+def _plugin_widgets(folder):
+    """The names of the widgets that a plugin provides, in Noctalia's configuration."""
+    names = set()
+    for path in folder.glob('*.toml'):
+        try:
+            widgets = tomllib.loads(path.read_text()).get('widget', {})
+        except OSError, ValueError:
+            continue  # Noctalia names the error
+        names |= {name for name, widget in widgets.items() if '/' in str(widget.get('type', ''))}
+    return names
+
+
 def validate_desktop(home):
     """Niri and Noctalia, checked by the applications themselves."""
     home = Path(home)
@@ -45,8 +57,14 @@ def validate_desktop(home):
     noctalia = home / '.config/noctalia'
     if noctalia.is_dir():
         code, output = _run(['noctalia', 'config', 'validate', str(noctalia)])
+        # Noctalia updates its plugins by itself, and a new version can drop a setting of its widget.
+        dropped = tuple(f': widget.{name}.' for name in _plugin_widgets(noctalia))
         unexpected = [
-            line for line in output.splitlines() if re.search(r'\bWARN', line) and not NOCTALIA_EXPECTED.search(line)
+            line
+            for line in output.splitlines()
+            if re.search(r'\bWARN', line)
+            and not NOCTALIA_EXPECTED.search(line)
+            and not (line.endswith(': unknown setting') and any(name in line for name in dropped))
         ]
         if code or unexpected:
             problems.append('noctalia: ' + ('\n'.join(unexpected) or _tail(output)))
