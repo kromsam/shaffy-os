@@ -4,7 +4,9 @@ resolve and role files that name their role. `./bin/shaffy lint` holds scripts t
 system interpreter."""
 
 import contextlib
+import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import subprocess
@@ -12,9 +14,9 @@ import sys
 import tomllib
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'lib'))
-from shaffy import literals
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+from shaffy import literals, selection
 
 ALLOW = 'tests/public-literals.allow'
 
@@ -27,6 +29,15 @@ def tracked():
     return subprocess.run(
         ['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, text=True, check=True
     ).stdout.split('\0')[:-1]
+
+
+class StateFolderTests(unittest.TestCase):
+    def test_no_test_can_write_to_the_state_of_the_person_who_runs_it(self):
+        real = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state'
+        self.assertFalse(selection.state_dir().is_relative_to(real))
+        for path in sorted((ROOT / 'tests').glob('test_*.py')):
+            imported = re.search(r'(?m)^(import|from) (support|recovery)\b', path.read_text())
+            self.assertTrue(imported, f'{path.name} imports support, which sets the state folder of the tests')
 
 
 class LicenceTests(unittest.TestCase):

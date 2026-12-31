@@ -4,11 +4,14 @@ when the supplement's power.hibernation asks for it."""
 
 from pathlib import Path
 import re
+import sys
 import unittest
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 # Commands and markers of the sensitive operations, which only explicit tools may contain. sbctl
 # stands for creating and enrolling firmware keys, which only scripts/configure-secure-boot.py does,
 # run by hand: limine-mkinitcpio, which the power and boot_splash roles run to rebuild the boot

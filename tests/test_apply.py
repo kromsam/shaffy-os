@@ -16,8 +16,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shaffy.apply import FakeSnapper
 from support import vendor_profile
+from shaffy.apply import FakeSnapper
 from test_render import REASON
 
 FIXTURE = ROOT / 'tests/fixtures/supplements/comprehensive'

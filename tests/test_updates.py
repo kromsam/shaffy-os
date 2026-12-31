@@ -17,8 +17,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shaffy import pins, updates
 from support import vendor_profile
+from shaffy import pins, updates
 
 NOW = datetime.datetime(2026, 10, 28, tzinfo=datetime.UTC)
 OLD, NEW = '2026-10-01T00:00:00Z', '2026-10-27T00:00:00Z'  # NEW is younger than three days

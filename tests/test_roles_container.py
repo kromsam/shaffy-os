@@ -12,12 +12,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 import uuid
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 IMAGE = json.loads((ROOT / 'tests/tool-versions.json').read_text())['ci_container']
 APPLIES = ('first', 'second', 'without-first', 'without-second')
 # What the container does not apply, and why. A role that starts to need another line fails the

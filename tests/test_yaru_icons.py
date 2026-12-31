@@ -4,12 +4,14 @@ import hashlib
 import io
 from pathlib import Path
 import runpy
+import sys
 import tarfile
 import tempfile
 import unittest
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
 
 
 class YaruInstallerTests(unittest.TestCase):

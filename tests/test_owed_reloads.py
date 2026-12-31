@@ -22,8 +22,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shaffy import bootstrap
 from support import host_test
+from shaffy import bootstrap
 
 STUB = '/run/systemd/resolve/stub-resolv.conf'
 MAP = 'evdev:input:b0003v1234p5678*\n KEYBOARD_KEY_70039=esc\n'

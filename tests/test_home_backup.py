@@ -23,8 +23,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shaffy import backup as records
 from support import host_test
+from shaffy import backup as records
 
 PATH = ROOT / 'home/private_dot_local/bin/executable_restic-home'
 loader = importlib.machinery.SourceFileLoader('home_backup', str(PATH))

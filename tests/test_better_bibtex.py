@@ -5,11 +5,14 @@ import io
 import json
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 USER_JS = ROOT / 'home/private_dot_zotero/private_zotero/private_shaffy.default/private_user.js.tmpl'
 PAYLOAD = b'better bibtex release'
 

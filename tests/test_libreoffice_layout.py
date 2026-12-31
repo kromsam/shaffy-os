@@ -1,8 +1,11 @@
 import importlib.util
 from pathlib import Path
+import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 spec = importlib.util.spec_from_file_location('libreoffice_layout', ROOT / 'scripts/configure-libreoffice.py')
 layout = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(layout)

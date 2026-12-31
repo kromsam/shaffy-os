@@ -25,11 +25,11 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import disk_order
 from shaffy import root_op
 from shaffy.capture import capture
 from shaffy.loader import load
 from shaffy.records import disagreements
-from support import disk_order
 
 FIXTURE = ROOT / 'tests/fixtures/supplements/comprehensive'
 

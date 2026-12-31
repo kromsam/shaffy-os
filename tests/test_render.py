@@ -16,9 +16,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import host_test, vendor_profile
 from shaffy import profiles, sandbox
 from shaffy.sandbox import RenderError, render
-from support import host_test, vendor_profile
 
 # The public Git defaults every rendered ~/.config/git/config ends with.
 GIT_DEFAULTS = (

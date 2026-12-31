@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import support  # noqa: F401
 from shaffy.folders import folder_path, merge_user_dirs
 
 

@@ -13,8 +13,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shaffy.records import LockedError, RecordError, Records, new_record, read_root_record, root_events, root_state
 from support import disk_order
+from shaffy.records import LockedError, RecordError, Records, new_record, read_root_record, root_events, root_state
 
 BINDING = {'mode': 'supplement', 'path': '/somewhere', 'supplement_id': 'demo'}
 

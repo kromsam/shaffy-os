@@ -4,11 +4,14 @@ import base64
 import hashlib
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 INSTALLER = runpy.run_path(str(ROOT / 'scripts/install-silverbullet-desktop.py'))
 
 PAYLOAD = b'appimage'

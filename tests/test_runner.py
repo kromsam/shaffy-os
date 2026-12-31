@@ -11,8 +11,8 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import runner
 import support
+import runner
 
 SUITE = """
 import unittest

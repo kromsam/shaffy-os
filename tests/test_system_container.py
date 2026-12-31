@@ -11,9 +11,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 IMAGE = json.loads((ROOT / 'tests/tool-versions.json').read_text())['ci_container']
 FAULTS = (
     'after-pending',

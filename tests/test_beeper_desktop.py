@@ -4,12 +4,15 @@ import base64
 import hashlib
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import ROOT
+
 INSTALLER = runpy.run_path(str(ROOT / 'scripts/install-beeper-desktop.py'))
 LAUNCHER = ROOT / 'home/private_dot_local/private_share/applications/create_Beeper.desktop.tmpl'
 
