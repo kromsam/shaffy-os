@@ -63,6 +63,30 @@ class VersionRecordTests(unittest.TestCase):
         self.assertIn(bootstrap.galaxy_step(), readme)
 
 
+class BeforeTheBootstrapTests(unittest.TestCase):
+    def test_every_command_names_the_packages_a_fresh_clone_still_needs(self):
+        # As on a fresh CachyOS, where Python has neither module yet.
+        script = (
+            'import sys; sys.modules.update(yaml=None, jsonschema=None); sys.path.insert(0, "lib"); '
+            'from shaffy.cli import main; sys.exit(main(sys.argv[1:]))'
+        )
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, 'HOME': home, 'XDG_STATE_HOME': f'{home}/state'}
+            for command in ('check', 'status', 'data', 'diff', 'apply --home', 'supplement attach --none'):
+                with self.subTest(command):
+                    result = subprocess.run(
+                        [sys.executable, '-c', script, *command.split()],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        env=env,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertRegex(result.stderr, r'^shaffy: missing packages: .*python-jsonschema')
+                    self.assertTrue(result.stderr.endswith(f'run {bootstrap.pacman_step()}\n'), result.stderr)
+
+
 class CheckTests(unittest.TestCase):
     def test_no_home_leaves_out_this_machines_home_and_system(self):
         supplement = ROOT / 'tests/fixtures/supplements/comprehensive'

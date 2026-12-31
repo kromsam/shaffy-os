@@ -81,6 +81,20 @@ mkdir -p /etc/conf.d
 printf '%s\n' '# install-headless.sh (Shaffy OS VM kit): keep the default mirror lists' 'exit 0' \
   >/etc/conf.d/cachyos-rate-mirrors.env
 
+# The installer, up to 0.13.1 in the image of 23 November 2026, asks pacstrap for
+# btrfs-assistant-git, which the repositories replaced by btrfs-assistant. While that is so, a
+# pacstrap earlier in PATH asks for the package that is there.
+if ! pacman -Si btrfs-assistant-git >/dev/null 2>&1; then
+  say 'asking for btrfs-assistant where the installer names btrfs-assistant-git, which is gone'
+  shim=$(mktemp -d)
+  cat >"${shim}/pacstrap" <<'EOF'
+#!/bin/bash
+exec /usr/bin/pacstrap "${@/%btrfs-assistant-git/btrfs-assistant}"
+EOF
+  chmod 0755 "${shim}/pacstrap"
+  PATH="${shim}:${PATH}"
+fi
+
 say "$(cachyos-installer --version); installing to /dev/vda from ${here}/vm-install.json"
 attempts=1
 ((at_boot)) && attempts=3 # unattended: a mirror caught mid-sync fails a database sync at random

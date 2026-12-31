@@ -1209,6 +1209,12 @@ def main(argv):
     except KeyboardInterrupt:
         _fail(f'stopped; {_left_behind() or "no operation is unfinished"}')
         return 130
+    except ModuleNotFoundError as error:
+        from shaffy.bootstrap import MODULES, pacman_step
+
+        if error.name not in MODULES:
+            raise
+        return _fail(f'missing packages: {MODULES[error.name]}; run {pacman_step()}')
     except (OSError, subprocess.SubprocessError) as error:
         # A full disk, a missing program or permission: a cause outside this code. A fault in it keeps its traceback.
         return _fail('\n  '.join(filter(None, (str(error), _left_behind()))))
