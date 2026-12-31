@@ -628,7 +628,7 @@ class SecureBoot:
             text = self.path(CONFIG).read_text()
             hashed = self.with_cosmetic_hashes(text)
             if hashed != text:
-                self.replace_config(text, hashed)
+                self.replace_config(hashed)
                 self.change(f"hashed the boot menu's wallpaper in {CONFIG}")
         if rebuild or self.boot_problems():
             self.rebuild(enrolled)
@@ -659,14 +659,14 @@ class SecureBoot:
             flush(path)
         self.change(f"wrote the owner's UUID in {OWNER}" if own else f'created the keys in {KEYS}')
 
-    def replace_config(self, old, new):
+    def replace_config(self, new):
         """Replace limine.conf under a loader that may hold its checksum, and would refuse to start with any
         other: the loader loses its checksum first and gets the new one last, so that it starts at every moment
         in between, though only with Secure Boot off. After a failure both are put back in the same order."""
         self.copy(CONFIG)
         self.copy(LOADER)
         config, loader = self.path(CONFIG), self.path(LOADER)
-        before, clean = loader.read_bytes(), None
+        old, before, clean = config.read_bytes(), loader.read_bytes(), None
         print(f'Replacing {CONFIG}: {WAY_OUT}.', flush=True)
         try:
             self.run('limine-reset-enroll')

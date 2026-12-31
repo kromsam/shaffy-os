@@ -330,9 +330,11 @@ stub: it keeps the original `/etc/resolv.conf`, when that is a regular file, as
 `/etc/resolv.conf` to `/run/systemd/resolve/stub-resolv.conf`, reloads DNS
 without disconnecting Wi-Fi and starts `tailscaled` again, which then detects the
 resolver. The Tailnet is out of reach for those seconds; `tailscaled` starts
-again when a step fails as well. An apply in a Tailscale SSH session is refused
-before that, because the session would end with `tailscaled`: run it at the
-machine, over ordinary SSH or in tmux. An apply stopped before the end leaves a
+again when a step fails as well. After an apply that was killed in between,
+`./bin/shaffy apply --resume` at the machine, or a reboot, starts it again. An
+apply in a Tailscale SSH session is refused before that, because the session
+would end with `tailscaled`: run it at the machine, over ordinary SSH or in
+tmux. An apply stopped before the end leaves a
 record of it in `/var/lib/shaffy/tailnet`, and the next one does it even when
 the link is already right. Finally the role accepts the Tailnet's DNS settings
 and subnet routes. No exit node is selected; Internet traffic stays direct. See
