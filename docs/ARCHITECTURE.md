@@ -630,7 +630,7 @@ unfinished operation with its snapshots and copies, the root record's state and
 any disagreement, each integration in the ledger and, when nothing is
 unfinished, what the next apply would refuse, change or defer for the
 integrations. It says when the [home backup](HOME-BACKUP.md#when-a-backup-stops)
-was last verified and why later runs were not. It also reports chezmoi's state
+was last verified, why later runs were not, and since when no maintenance or check has succeeded. It also reports chezmoi's state
 file, the five latest journal events, unreadable journal lines and the home's drift (`chezmoi status`,
 skipped with `--no-drift`). For the [dotfiles](#dotfiles) it prints their
 folder and state file, or `Dotfiles: none`, then their drift, and notes a

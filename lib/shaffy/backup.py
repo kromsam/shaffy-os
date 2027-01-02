@@ -2,8 +2,9 @@
 
 restic-home (home/private_dot_local/bin/executable_restic-home) writes `last-success.json` for each
 verified backup and, until a run is verified, `unverified.json`: since when runs have not been
-verified, why the last one was not, and the newest incomplete snapshot. Nothing here reaches the
-repository or the user manager.
+verified, why the last one was not, and the newest incomplete snapshot. `maintenance.json` and
+`check.json` say the same of the weekly maintenance and the monthly check, until one succeeds.
+Nothing here reaches the repository or the user manager.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -32,13 +33,35 @@ def _ago(moment, now):
     return f'{moment:%Y-%m-%d %H:%M}, ' + ('less than a day ago' if days == 0 else f'{days} day{"s" * (days != 1)} ago')
 
 
+def _upkeep(directory, now):
+    """A line for the maintenance and the check when their last run failed or has not finished."""
+    for mode in ('maintenance', 'check'):
+        record = _read(directory / f'{mode}.json', 'since', 'started_at')
+        if not record:
+            continue
+        since = f'  No {mode} has succeeded since {_ago(record["since"], now)}'
+        if record.get('error'):
+            yield (
+                f'{since}: {record["error"]}. See journalctl --user -u restic-home-{mode}.service, '
+                f'then run restic-home {mode}.'
+            )
+        else:
+            yield f'{since}; the last run began {_ago(record["started_at"], now)}, and has not finished.'
+
+
 def report(directory, scheduled, now=None):
-    """The lines on the backup whose records are in DIRECTORY; SCHEDULED when its timers are managed.
+    """The lines on the backup whose records are in DIRECTORY; SCHEDULED when its timers are managed."""
+    now = now or datetime.now(UTC)
+    lines = _runs(directory, scheduled, now)
+    return [printable(line) for line in [*lines, *_upkeep(directory, now)]] if lines else []
+
+
+def _runs(directory, scheduled, now):
+    """The lines on the backups themselves.
 
     Age alone is no alarm, because a machine that was off has an old backup too. Runs that keep
     failing are, and so is an incomplete one, which stays so until somebody acts.
     """
-    now = now or datetime.now(UTC)
     receipt = _read(directory / 'last-success.json', 'completed_at')
     unverified = _read(directory / 'unverified.json', 'since', 'started_at')
     if unverified and receipt and unverified.get('after') != receipt.get('snapshot_id'):
@@ -76,4 +99,4 @@ def report(directory, scheduled, now=None):
         )
     if error and 'incomplete' not in error:
         lines.append(f'  See {JOURNAL}, then run restic-home backup.')
-    return [printable(line) for line in lines]
+    return lines

@@ -1,8 +1,9 @@
+{{- $b := (includeTemplate "shaffy.json" . | fromJson).shaffy.settings.backup -}}
 [Unit]
 Description=Run the Restic whole-home backup daily
 
 [Timer]
-OnCalendar=*-*-* 01:15:00
+OnCalendar=*-*-* {{ dig "time" "01:15" $b }}:00
 RandomizedDelaySec=10min
 AccuracySec=1min
 Persistent=true

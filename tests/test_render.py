@@ -593,7 +593,10 @@ class RenderTests(unittest.TestCase):
             )
             # restic cannot read Docker's sub-UID files, and restic-home fails on what it cannot read.
             self.assertIn('$HOME/.local/share/docker\n', (home / '.config/restic-home/excludes').read_text())
-            self.assertTrue((home / '.config/systemd/user/restic-home-backup.timer').is_file())
+            timer = (home / '.config/systemd/user/restic-home-backup.timer').read_text()
+            self.assertTrue(timer.startswith('[Unit]\n'))
+            self.assertIn('\nOnCalendar=*-*-* 12:34:00\n', timer)
+            self.assertIn('\nPersistent=true\n', timer)  # a laptop that was off at that time catches up
             self.assertFalse(
                 os.path.lexists(home / '.config/systemd/user/timers.target.wants/restic-home-backup.timer')
             )
@@ -628,6 +631,18 @@ class RenderTests(unittest.TestCase):
             ):
                 self.assertFalse(os.path.lexists(home / target), target)
             self.assertNotIn('SSH_AUTH_SOCK', (home / '.config/niri/cfg/misc.kdl').read_text())
+
+    def test_the_daily_backup_starts_at_a_quarter_past_one_unless_the_supplement_says_otherwise(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            supplement = Path(temporary) / 'supplement'
+            shutil.copytree(ROOT / 'tests/fixtures/supplements/comprehensive', supplement)
+            config = supplement / 'config.yaml'
+            config.write_text(config.read_text().replace('  time: "12:34"\n', ''))
+            keep = Path(temporary) / 'render'
+            keep.mkdir()
+            self.assertClean(render(ROOT, supplement=supplement, keep=keep))
+            timer = (keep / 'home/.config/systemd/user/restic-home-backup.timer').read_text()
+            self.assertIn('\nOnCalendar=*-*-* 01:15:00\n', timer)
 
     def test_disabled_and_released_ssh_render_no_agent_environment_or_activation(self):
         for state in ('disabled', 'released'):

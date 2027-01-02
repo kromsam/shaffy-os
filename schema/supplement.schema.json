@@ -536,6 +536,11 @@
             }
           }
         },
+        "time": {
+          "description": "Local time at which the daily backup starts. Choose one at which the server stays up.",
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
         "excludes": {
           "description": "Home paths to leave out, in addition to the public caches and runtime paths.",
           "type": "array",

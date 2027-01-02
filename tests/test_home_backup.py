@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -54,25 +55,27 @@ def derive(password, key):
     return derived[:32].hex(), derived[32:48].hex(), derived[48:].hex()
 
 
+def seal(text, aes, mac_k, mac_r, nonce):
+    """TEXT as restic stores it: encrypted with AES-256-CTR and signed with Poly1305-AES (its design document)."""
+    data = openssl('enc', '-aes-256-ctr', '-iv', nonce.hex(), '-K', aes, data=text)
+    pad = openssl('enc', '-aes-128-ecb', '-nopad', '-K', mac_k, data=nonce).hex()
+    return nonce + data + openssl('mac', '-binary', '-macopt', f'hexkey:{mac_r}{pad}', 'Poly1305', data=data)
+
+
 def make_the_password_cheap(repository, password):
     """Lower the cost of deriving the repository's key: half a second in every restic command, which
     was most of the time these tests took. The master key and everything under it stay the same.
 
-    restic's design document describes the format: the key file holds the master key, encrypted with
-    AES-256-CTR and signed with Poly1305-AES, as nonce, text and signature.
+    The key file holds the master key, sealed with the keys derived from the password.
     """
     [path] = (repository / 'keys').iterdir()
     key = json.loads(path.read_text())
     sealed = base64.b64decode(key['data'])
     nonce, text = sealed[:16], sealed[16:-16]
-    counter = ('enc', '-aes-256-ctr', '-iv', nonce.hex(), '-K')
-    master = openssl(*counter, derive(password, key)[0], data=text)
+    master = openssl('enc', '-aes-256-ctr', '-iv', nonce.hex(), '-K', derive(password, key)[0], data=text)
     cheap = key | {'N': 2, 'p': 1}
-    aes, mac_k, mac_r = derive(password, cheap)
-    text = openssl(*counter, aes, data=master)
-    pad = openssl('enc', '-aes-128-ecb', '-nopad', '-K', mac_k, data=nonce).hex()
-    signature = openssl('mac', '-binary', '-macopt', f'hexkey:{mac_r}{pad}', 'Poly1305', data=text)
-    content = json.dumps(cheap | {'data': base64.b64encode(nonce + text + signature).decode()})
+    data = seal(master, *derive(password, cheap), nonce)
+    content = json.dumps(cheap | {'data': base64.b64encode(data).decode()})
     path.unlink()
     (path.parent / hashlib.sha256(content.encode()).hexdigest()).write_text(content)
 
@@ -227,6 +230,23 @@ class StatusTests(unittest.TestCase):
                     (self.directory / 'last-success.json').write_text(content)
                 self.assertEqual(self.report(), 'Home backup: no verified backup on record\n  Run restic-home backup.')
 
+    def upkeep(self, mode, since, error=None):
+        record = {'after': None, 'since': since, 'started_at': self.at(hours=1), 'error': error}
+        (self.directory / f'{mode}.json').write_text(json.dumps(record))
+
+    def test_a_maintenance_or_check_that_keeps_failing_is_named_while_backups_go_on(self):
+        self.verified(hours=9)
+        self.upkeep('maintenance', self.at(days=30), 'restic stopped with exit status 11')
+        report = self.report()
+        self.assertRegex(report, r'\n  No maintenance has succeeded since 2026-04-\d\d \d\d:\d\d, 30 days ago: restic')
+        for part in ('exit status 11', 'restic-home-maintenance.service', 'run restic-home maintenance.'):
+            self.assertIn(part, report)
+        self.assertNotIn('No check', report)
+        self.upkeep('check', self.at(hours=1))  # under way, or killed
+        self.assertRegex(self.report(), r'No check has succeeded since .* and has not finished\.$')
+        (self.directory / 'maintenance.json').write_text('[]')
+        self.assertNotIn('No maintenance', self.report())
+
     def test_a_receipt_from_the_future_is_not_taken_for_a_recent_backup(self):
         self.verified(days=-30)
         self.assertIn('in the future: check the clock', self.report())
@@ -258,12 +278,14 @@ class RealRepositoryTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         self.settings = {**SETTINGS, 'home': str(self.home), 'repository': str(root / 'repository')}
+        self.locks = root / 'repository/locks'
         self.backup = self.client()
         self.backup.run('init', stdout=subprocess.DEVNULL)
         make_the_password_cheap(root / 'repository', b'fixture')
 
     def client(self, **changes):
         backup = module.Backup(self.home, {**self.settings, **changes})
+        backup.command[backup.command.index('5m')] = '0s'  # a lock that stays would take five minutes each time
         # What restic prints for a person would end up between the results of the tests.
         backup.run = lambda *args, **kwargs: module.Backup.run(
             backup, *args, **{'stdout': subprocess.DEVNULL, **kwargs}
@@ -310,6 +332,42 @@ class RealRepositoryTests(unittest.TestCase):
             text=True,
             check=False,
         )
+
+    def leave_a_lock(self, *, exclusive=False, hostname=None, age=timedelta(0)):
+        """The file of a lock as restic writes it, of a process that has ended; on this machine without HOSTNAME."""
+        master = self.backup.json('cat', 'masterkey', '--no-lock')
+        keys = (master['encrypt'], master['mac']['k'], master['mac']['r'])
+        ended = subprocess.Popen(['/usr/bin/true'])
+        ended.wait()
+        lock = {
+            'time': (datetime.now(UTC) - age).isoformat(),
+            'exclusive': exclusive,
+            'hostname': hostname or os.uname().nodename,
+            'username': 'tester',
+            'pid': ended.pid,
+        }
+        data = seal(json.dumps(lock).encode(), *(base64.b64decode(key).hex() for key in keys), os.urandom(16))
+        path = self.locks / hashlib.sha256(data).hexdigest()
+        path.write_bytes(data)
+        return path
+
+    def running_restic(self):
+        """A restic that holds its lock because its input does not end, and the file of that lock."""
+        process = subprocess.Popen(
+            [*self.backup.command, 'backup', '--stdin'],
+            env=self.backup.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+        )
+        self.addCleanup(process.stdin.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + 30
+        # restic writes the file under a temporary, longer name first.
+        while not (locks := [path for path in self.locks.iterdir() if len(path.name) == 64]):
+            self.assertLess(time.monotonic(), deadline, 'restic made no lock')
+            time.sleep(0.01)
+        return process, locks[0]
 
     def lock_a_folder(self):
         folder = self.home / 'Projects/closed'
@@ -695,6 +753,72 @@ class RealRepositoryTests(unittest.TestCase):
             for mode in ('snapshots', 'dry-run', 'retention-plan', 'maintenance', 'verify', 'check'):
                 with self.subTest(mode, repository_id=repository_id):
                     self.assertIn(refusal, self.restic_home(mode).stderr)
+
+    def test_a_lock_that_a_dead_run_left_stops_nothing(self):
+        backup = self.pinned()
+        backup.attempt()
+        for work, *mode in ((backup.attempt,), (backup.upkeep, 'maintenance'), (backup.upkeep, 'check')):
+            for exclusive in (False, True):  # a backup leaves a shared lock, a maintenance an exclusive one
+                self.leave_a_lock(exclusive=exclusive)
+                self.leave_a_lock(exclusive=exclusive, hostname='another-machine', age=timedelta(minutes=31))
+                work(*mode)
+                self.assertEqual(list(self.locks.iterdir()), [])
+        self.assertEqual(len(records.report(backup.state, True)), 1)
+
+    def assert_live(self, backup, lock):
+        """LOCK stops the maintenance and the check, which status tells, but no backup; and it stays."""
+        before = self.stored()
+        for mode in ('maintenance', 'check'):
+            with self.subTest(mode), self.assertRaises(subprocess.CalledProcessError) as stopped:
+                backup.upkeep(mode)
+            self.assertEqual(stopped.exception.returncode, 11)
+            self.assertIn(f'No {mode} has succeeded since', '\n'.join(records.report(backup.state, True)))
+        self.assertEqual(self.stored(), before)
+        backup.attempt()
+        self.assertTrue(lock.exists())
+
+    def test_a_live_lock_of_this_machine_stops_the_maintenance_until_its_process_ends(self):
+        backup = self.pinned()
+        backup.attempt()
+        process, lock = self.running_restic()
+        self.assert_live(backup, lock)
+        process.kill()
+        process.wait()
+        self.assertTrue(lock.exists())
+        backup.upkeep('maintenance')
+        backup.upkeep('check')
+        self.assertEqual(len(records.report(backup.state, True)), 1)
+
+    def test_a_live_lock_of_another_machine_stops_the_maintenance(self):
+        backup = self.pinned()
+        backup.attempt()
+        self.assert_live(backup, self.leave_a_lock(hostname='another-machine', age=timedelta(minutes=25)))
+
+    def test_no_lock_is_removed_from_a_repository_the_settings_do_not_pin(self):
+        stale = self.leave_a_lock(exclusive=True)
+        for repository_id in (None, 'f' * 64):
+            backup = self.client(repository_id=repository_id)
+            for work, *mode in ((backup.attempt,), (backup.upkeep, 'maintenance'), (backup.upkeep, 'check')):
+                with self.assertRaisesRegex(RuntimeError, r'backup\.repository\.id'):
+                    work(*mode)
+                self.assertTrue(stale.exists())
+
+    def test_a_failed_check_stays_on_record_from_the_first_until_one_succeeds(self):
+        backup = self.pinned()
+        backup.attempt()
+        with mock.patch.object(backup, 'run', side_effect=subprocess.CalledProcessError(1, 'restic')):
+            for day in (1, 32):
+                moment = datetime(2026, 5, 1, tzinfo=UTC) + timedelta(days=day)
+                with (
+                    mock.patch.object(module, 'datetime', mock.Mock(wraps=datetime, now=lambda zone, m=moment: m)),
+                    self.assertRaises(subprocess.CalledProcessError),
+                ):
+                    backup.upkeep('check')
+        self.assertIn('No check has succeeded since 2026-05-02', '\n'.join(records.report(backup.state, True)))
+        backup.upkeep('maintenance')  # another work's success says nothing of the check
+        self.assertIn('No check has succeeded since 2026-05-02', '\n'.join(records.report(backup.state, True)))
+        backup.upkeep('check')
+        self.assertEqual(len(records.report(backup.state, True)), 1)
 
     def test_a_receipt_of_another_repository_is_not_verified_against_this_one(self):
         (self.config / 'backup.json').write_text(json.dumps(self.pinned().settings))
