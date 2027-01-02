@@ -14,6 +14,7 @@ records their SHA-256. The monthly `check` reads all repository data.
 """
 
 import argparse
+from contextlib import contextmanager
 from datetime import UTC, datetime
 import fcntl
 import hashlib
@@ -207,25 +208,25 @@ class Backup:
         except OSError, ValueError, TypeError:
             return {}
 
-    def attempt(self):
-        """Make a verified backup, and until one succeeds record since when and why not.
+    @contextmanager
+    def recorded(self, path, after=None):
+        """Keep in PATH since when runs of the work in this block have not succeeded, and why not.
 
-        `./bin/shaffy status` reads the record (lib/shaffy/backup.py). It names the verified backup
-        it follows, so the next one ends it without another write, whatever the clock says.
+        `./bin/shaffy status` reads the record (lib/shaffy/backup.py). AFTER names the last success: a
+        record that names another one is out of date, and a new one begins.
         """
         now = datetime.now(UTC).isoformat()
-        record = {'after': self.earlier_receipt().get('snapshot_id'), 'since': now}
+        record = {'after': after, 'since': now}
         try:
-            earlier = json.loads(self.unverified.read_text())
-            if earlier['after'] == record['after']:
+            earlier = json.loads(path.read_text())
+            if earlier['after'] == after:
                 record |= earlier
         except OSError, ValueError, KeyError, TypeError:
             pass
         record |= {'started_at': now, 'error': None}
-        save_json(self.unverified, record)
+        save_json(path, record)
         try:
-            self.repository()
-            self.backup()
+            yield
         except Exception as error:
             if isinstance(error, IncompleteError):
                 record['incomplete'] = error.snapshot
@@ -234,8 +235,27 @@ class Backup:
                 if isinstance(error, subprocess.CalledProcessError)
                 else str(error)
             )
-            save_json(self.unverified, record | {'error': failure})
+            save_json(path, record | {'error': failure})
             raise
+
+    def attempt(self):
+        """Make a verified backup. Its receipt ends the record of the runs before it, whatever the clock says."""
+        with self.recorded(self.unverified, self.earlier_receipt().get('snapshot_id')):
+            self.repository()
+            self.clear_stale_locks()
+            self.backup()
+
+    def upkeep(self, mode):
+        """Do the maintenance or the check; only one that succeeds removes the record of its failures."""
+        record = self.state / f'{mode}.json'
+        with self.recorded(record):
+            self.repository()
+            self.clear_stale_locks()
+            if mode == 'maintenance':
+                self.retention(apply=True)
+            else:
+                self.run('check', '--read-data')
+        record.unlink()
 
     def run(self, *args, **kwargs):
         return subprocess.run([*self.command, *args], env=self.env, check=True, **kwargs)
@@ -244,7 +264,9 @@ class Backup:
         return json.loads(self.run(*args, stdout=subprocess.PIPE).stdout)
 
     def repository(self, allow_unpinned=False):
-        actual = self.json('cat', 'config')['id']
+        # Without a lock: one that a dead maintenance left would stop even this, and nothing may be
+        # cleared before the repository is known to be the right one.
+        actual = self.json('cat', 'config', '--no-lock')['id']
         pinned = self.settings.get('repository_id')
         require(re.fullmatch('[0-9a-f]{64}', actual), 'Unexpected repository identity format')
         if allow_unpinned:
@@ -256,6 +278,17 @@ class Backup:
         )
         require(pinned == actual, 'Repository identity differs from backup.repository.id in the settings')
         return actual
+
+    def clear_stale_locks(self):
+        """Remove the locks of runs that died, such as one that lost its connection; call repository() first.
+
+        restic takes a lock for stale when it is over 30 minutes old, or when this machine made it and
+        its process is gone. A live run renews its lock every 5 minutes; one that could not for over 20
+        goes on only if its lock is still there. So a live lock stays, and still stops the maintenance.
+        A failure here is no reason to skip a backup: a lock that matters stops what follows.
+        """
+        # Its report goes to standard error, as standard output is for the result.
+        subprocess.run([*self.command, 'unlock'], env=self.env, stdout=2, check=False)
 
     def init(self):
         require(
@@ -530,6 +563,9 @@ def main():
         if args.mode == 'backup':
             backup.attempt()
             return
+        if args.mode in ['maintenance', 'check']:
+            backup.upkeep(args.mode)
+            return
         repo_id = backup.repository(allow_unpinned=args.mode == 'inspect')
         if args.mode == 'inspect':
             snapshots = backup.json('snapshots', '--json')
@@ -551,15 +587,13 @@ def main():
             print(json.dumps(backup.snapshots(), indent=2))
         elif args.mode == 'dry-run':
             backup.backup(dry_run=True)
-        elif args.mode in ['retention-plan', 'maintenance']:
-            backup.retention(apply=args.mode == 'maintenance')
+        elif args.mode == 'retention-plan':
+            backup.retention()
         elif args.mode == 'verify':
             receipt = backup.last_receipt()
             require(receipt['repository_id'] == repo_id, 'Verification receipt is for a different repository')
             count = backup.verify(receipt['snapshot_id'], receipt['samples'])
             print(json.dumps({'snapshot_id': receipt['snapshot_id'], 'verified_samples': count}))
-        elif args.mode == 'check':
-            backup.run('check', '--read-data')
 
 
 if __name__ == '__main__':
