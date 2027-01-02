@@ -352,7 +352,7 @@ class RealRepositoryTests(unittest.TestCase):
         return path
 
     def running_restic(self):
-        """A restic that holds its lock because its input does not end."""
+        """A restic that holds its lock because its input does not end, and the file of that lock."""
         process = subprocess.Popen(
             [*self.backup.command, 'backup', '--stdin'],
             env=self.backup.env,
@@ -363,10 +363,11 @@ class RealRepositoryTests(unittest.TestCase):
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         deadline = time.monotonic() + 30
-        while not any(self.locks.iterdir()):
+        # restic writes the file under a temporary, longer name first.
+        while not (locks := [path for path in self.locks.iterdir() if len(path.name) == 64]):
             self.assertLess(time.monotonic(), deadline, 'restic made no lock')
             time.sleep(0.01)
-        return process
+        return process, locks[0]
 
     def lock_a_folder(self):
         folder = self.home / 'Projects/closed'
@@ -779,8 +780,7 @@ class RealRepositoryTests(unittest.TestCase):
     def test_a_live_lock_of_this_machine_stops_the_maintenance_until_its_process_ends(self):
         backup = self.pinned()
         backup.attempt()
-        process = self.running_restic()
-        [lock] = self.locks.iterdir()
+        process, lock = self.running_restic()
         self.assert_live(backup, lock)
         process.kill()
         process.wait()
