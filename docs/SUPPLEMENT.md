@@ -258,7 +258,7 @@ where the role switched it on ([battery charge limit](POWER-MANAGEMENT.md#batter
 
 The home backup to a restic repository over SFTP: `host`, `tags` and
 `repository` (with `sftp: {host, user, path, host_key}`, an optional `port` and,
-once known, `id`) are required; `excludes` and `retention` are optional. Without the
+once known, `id`) are required; `time`, `excludes` and `retention` are optional. Without the
 section, the `restic-home` client, its configuration and its units are not
 rendered. The `backup` integration switches the schedules on. The fields and the
 lifecycle are in [home backup](HOME-BACKUP.md).

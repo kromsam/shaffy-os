@@ -18,6 +18,7 @@ backup:
     id: "<64 hex digits>"      # from restic-home inspect or init
     sftp: {host: nas.example, port: 2222, user: restic-laptop, path: repository,
            host_key: "ssh-ed25519 AAAA..."}
+  time: "01:15"                # start of the daily backup; the default
   excludes: ["~/Projects/some-database/data"]    # beside the public caches
   retention: {daily: 14, weekly: 8, monthly: 12} # the defaults
 ```
@@ -114,7 +115,8 @@ repository's locks, and run with the home read-only and only
 
 ## Schedule and manual commands
 
-- Daily backup: 01:15, with up to ten minutes of random delay.
+- Daily backup: 01:15, or the supplement's `backup.time`, with up to ten minutes
+  of random delay.
 - Weekly maintenance: Saturday 04:30, with up to twenty minutes of random delay.
 - Monthly full repository-data check: first day of the month at 05:30, with up
   to thirty minutes of random delay.
@@ -122,6 +124,10 @@ repository's locks, and run with the home read-only and only
 These are user timers with `Persistent=true`; they run while the user manager is
 active and catch up missed runs when started. They do not wake a powered-off
 laptop, and without linger they wait for a login.
+
+Choose a `backup.time` at which the server stays up for as long as a backup takes.
+A server that installs its updates and restarts in the same hour breaks the
+connection, and the backup has to start again.
 
 `restic-home status` shows the last receipt, `restic-home snapshots` this home's
 snapshots and `restic-home retention-plan` what maintenance would remove. Start a

@@ -794,6 +794,12 @@ class IntegrationTests(LoaderCase):
             (
                 'backup: {host: x, tags: [a],'
                 ' repository: {sftp: {host: h, user: u, path: p, host_key: "ssh-ed25519 AAA"}},'
+                ' time: "24:00"}\n',
+                'backup.time',
+            ),
+            (
+                'backup: {host: x, tags: [a],'
+                ' repository: {sftp: {host: h, user: u, path: p, host_key: "ssh-ed25519 AAA"}},'
                 ' excludes: [/etc]}\n',
                 'backup.excludes',
             ),

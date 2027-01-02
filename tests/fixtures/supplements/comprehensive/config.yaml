@@ -77,6 +77,7 @@ backup:
       user: restic-test
       path: repository
       host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExamp"
+  time: "12:34"
   excludes: ["~/Projects/scratch data"]
   retention: {daily: 7}
 integrations:
